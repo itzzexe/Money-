@@ -79,8 +79,8 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 
 export const DEFAULT_SETTINGS: Settings = {
   engine: "mock",
-  tickSeconds: 20,
-  conversationsPerTick: 2,
+  tickSeconds: 60,
+  conversationsPerTick: 1,
   reflectionsPerDay: 4,
   maxCallsPerHour: 40,
   cliChatModel: "haiku",

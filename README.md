@@ -33,11 +33,11 @@ Default models: a light model (`haiku`) for everyday conversations, and a strong
 
 **Subscription limits.** A subscription has usage limits per five-hour window and per week. The **call budget** setting (default 40 model calls an hour) keeps the town inside them. When a limit is reached anyway, conversations pause for 30 minutes and daily life (work, school, sleep, births) carries on. This is meant for personal use. Check Anthropic's current terms for using your plan this way.
 
-Rough sizing: with 2 conversations per town hour and 20 real seconds per town hour, the town would want about 250 calls an hour. The budget slows conversation to fit. To make the most of a budget, raise *seconds per hour* so time passes more slowly.
+Defaults are sized for a subscription: one town hour per real minute and one conversation per town hour is about 40 conversations an hour, plus a few reflections each evening. Faster time or more conversations than the budget allows just means fewer hours have a conversation in them; the budget always wins.
 
 ## How the town works
 
-- **Time.** One tick is one hour in town. A town year is 12 days, so children grow up in a few real days.
+- **Time.** One tick is one hour in town. A town year is 12 days. At the default speed (one town hour per real minute) a town day passes in 24 minutes and a child grows up in about three and a half real days.
 - **People.** Each has Big Five personality scores, six skills, backstory, values, fears, a goal, a mood, energy and savings.
 - **Relationships.** Each person feels warmth, trust and attraction toward every other person, separately in each direction. Labels follow from those feelings: stranger, acquaintance, friend, close friend, rival, enemy, partner, spouse, parent, child, sibling.
 - **Turning points.** Becoming friends, falling out, making peace and drifting apart are detected from changes in mutual feelings.
