@@ -87,6 +87,8 @@ export const DEFAULT_SETTINGS: Settings = {
   cliDeepModel: "opus",
   apiChatModel: "claude-haiku-5-5",
   apiDeepModel: "claude-opus-5-5",
+  studioEnabled: true,
+  studioMaxActive: 1,
 };
 
 type Row = Record<string, unknown>;

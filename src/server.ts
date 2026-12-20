@@ -10,6 +10,10 @@ import { seedTown } from "./seed.ts";
 import { ageAt, dayOf, hourOf, lifeStage, stamp } from "./clock.ts";
 import { bondBetween, labelFor } from "./sim/social.ts";
 import type { Agent, Settings } from "./types.ts";
+import { Studio } from "./studio/studio.ts";
+import { Stripe } from "./studio/stripe.ts";
+import { renderCover } from "./studio/cover.ts";
+import { handleStore, productPdf, PUBLIC_PREFIXES } from "./studio/storefront.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const publicDir = join(root, "public");
@@ -26,6 +30,8 @@ seedTown(store);
 
 const brain = new Brain(store);
 const world = new World(store, brain);
+const studio = new Studio(store, brain, Stripe.fromEnv(), process.env.PUBLIC_URL ?? null);
+world.jobs.push((tick) => studio.tick(tick));
 if (store.getMeta("running") !== "0") world.start();
 
 // ---------------------------------------------------------------------------
@@ -122,6 +128,40 @@ const api: Record<string, (req: IncomingMessage, url: URL, body: any) => unknown
       bonds: store.bonds(true).map((b) => ({ ...b, since: stamp(b.since_tick) })),
     };
   },
+  "GET /api/studio": () => {
+    const n = names();
+    const team = (t: Record<string, number | undefined>) =>
+      Object.fromEntries(Object.entries(t).map(([role, id]) => [role, id ? { id, name: n.get(id) ?? "former resident" } : null]));
+    return {
+      canSell: studio.canSell,
+      stripeConfigured: !!studio.stripe,
+      stripeTestMode: studio.stripe?.testMode ?? false,
+      publicUrl: studio.publicUrl,
+      totals: studio.totals(),
+      products: studio.products().map((p) => ({
+        id: p.id, slug: p.slug, stage: p.stage, title: p.listing?.title ?? p.idea.title, kind: p.idea.kind, audience: p.idea.audience,
+        price: p.listing?.priceUsd ?? p.idea.priceUsd, sales: p.sales, revenue: p.revenue_cents / 100, review_score: p.review_score,
+        revisions: p.revisions, created: stamp(p.created_tick), link_url: p.link_url, error: p.error, team: team(p.team as never),
+      })),
+    };
+  },
+  "GET /api/product": (_r, url) => {
+    const p = studio.product(Number(url.searchParams.get("id")));
+    if (!p) throw new HttpError(404, "No such product");
+    const n = names();
+    return {
+      ...p, created: stamp(p.created_tick), words: p.content ? p.content.split(/\s+/).length : 0,
+      team: Object.fromEntries(Object.entries(p.team).map(([role, id]) => [role, { id, name: n.get(id as number) ?? "former resident" }])),
+      salesList: studio.salesOf(p.id).map((s) => ({ amount: Number(s.amount_cents) / 100, at: new Date(Number(s.at)).toISOString() })),
+    };
+  },
+  "POST /api/product/publish": async (_r, _u, body) => {
+    const p = studio.product(Number(body?.id));
+    if (!p || p.stage !== "ready") throw new HttpError(400, "Only approved products can be published");
+    if (!studio.canSell) throw new HttpError(400, "Set STRIPE_SECRET_KEY and PUBLIC_URL to sell");
+    await studio.publish(p);
+    return studio.product(p.id);
+  },
   "POST /api/control": (_r, _u, body) => {
     if (body?.action === "start") world.start();
     else if (body?.action === "pause") world.pause();
@@ -141,6 +181,9 @@ const api: Record<string, (req: IncomingMessage, url: URL, body: any) => unknown
     num("conversationsPerTick", 0, 6);
     num("reflectionsPerDay", 0, 30);
     num("maxCallsPerHour", 1, 2000);
+    num("studioMaxActive", 1, 3);
+    if (typeof body?.studioEnabled === "boolean") next.studioEnabled = body.studioEnabled;
+    if (body?.studioEnabled === "on" || body?.studioEnabled === "off") next.studioEnabled = body.studioEnabled === "on";
     for (const k of ["cliChatModel", "cliDeepModel", "apiChatModel", "apiDeepModel"] as const) {
       if (typeof body?.[k] === "string" && /^[\w.\-:\[\]]{2,60}$/.test(body[k])) next[k] = body[k];
     }
@@ -193,6 +236,26 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 
 const server = createServer(async (req, res) => {
   try {
+    const url0 = new URL(req.url ?? "/", "http://localhost");
+    if (PUBLIC_PREFIXES.some((p) => url0.pathname.startsWith(p))) {
+      if (await handleStore(url0.pathname, url0, res, studio, store)) return;
+    }
+    // Owner-only raw files.
+    if (url0.pathname === "/api/product/pdf" || url0.pathname === "/api/product/cover") {
+      if (!authorised(req)) {
+        res.writeHead(401, { "www-authenticate": 'Basic realm="Agentville"' });
+        return res.end("Authentication required");
+      }
+      const p = studio.product(Number(url0.searchParams.get("id")));
+      if (!p) return send(res, 404, { error: "No such product" });
+      if (url0.pathname.endsWith("pdf")) {
+        res.writeHead(200, { "content-type": "application/pdf", "content-disposition": `inline; filename="${p.slug}.pdf"` });
+        return res.end(productPdf(store, p));
+      }
+      if (!p.cover) return send(res, 404, { error: "No cover yet" });
+      res.writeHead(200, { "content-type": "image/svg+xml" });
+      return res.end(renderCover(p.cover));
+    }
     if (!authorised(req)) {
       res.writeHead(401, { "www-authenticate": 'Basic realm="Agentville"' });
       return res.end("Authentication required");

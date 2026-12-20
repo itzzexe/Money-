@@ -116,4 +116,6 @@ export interface Settings {
   cliDeepModel: string;
   apiChatModel: string;
   apiDeepModel: string;
+  studioEnabled: boolean;
+  studioMaxActive: number;
 }

@@ -6,7 +6,7 @@ Twelve founders arrive with real personalities, histories, fears and goals. They
 
 Nothing is scripted. Each conversation is written by Claude from the two people's personalities, memories of each other and current feelings, and its outcome changes their relationship.
 
-Phase 1 (this) is the town itself. Phase 2 adds the studio, where residents make and sell real digital products.
+Residents also work at the **studio**, where they make and sell real digital products, and how that work goes feeds back into their lives.
 
 ## Run it
 
@@ -45,6 +45,35 @@ Defaults are sized for a subscription: one town hour per real minute and one con
 - **Memory.** Every conversation leaves each person with a first-person memory and sometimes a lesson. Memories about the other person and recent lessons are fed into later conversations.
 - **Reflection.** Each evening the residents with the most on their minds reflect. Insights become lessons; mood and goals can change.
 - **Learning.** Skills grow through work, school, parents and being taught in conversation.
+
+## The studio
+
+During work hours (9:00 to 17:00 town time) residents make PDF guides, checklists and template packs, one product at a time:
+
+1. **Idea.** The best available researcher proposes a product, learning from how earlier ones sold and were reviewed.
+2. **Draft.** A writer writes the whole thing (typically 2,500 to 5,000 words).
+3. **Cover.** A designer chooses a layout, palette and headline.
+4. **Listing.** A salesperson writes the store listing and sets the price ($3 to $49).
+5. **Review.** An analyst who was not on the team approves it or sends it back. Two rejected revisions shelve the product.
+6. **Sale.** Approved products go on sale in the public store, paid through Stripe.
+
+Who gets picked depends on skill and energy, and the work shows up in their lives: a rejection stings and cools the writer toward the reviewer, an approval warms them, and each real sale pays the team 70% of the price as town credits and gives them something to be proud of.
+
+Every product and store page says it was made by AI. The studio's prompts forbid income promises, medical, legal or financial advice, fake testimonials and imitating real brands.
+
+### Selling for real
+
+Products are made without any setup, but they only go on sale when the server has a Stripe key and a public address. Stripe is used because, unlike Gumroad, its API can create products and payment links.
+
+```bash
+STRIPE_SECRET_KEY=sk_live_...  PUBLIC_URL=https://your-domain.example  npm start
+```
+
+- Use a restricted key if you like; it needs write access to Products, Prices and Payment Links, and read access to Checkout Sessions. Try it first with an `sk_test_` key.
+- `PUBLIC_URL` must be the address buyers can reach. After paying, Stripe sends them to `/thanks`, where the server checks the payment with Stripe and offers the PDF download.
+- The store (`/store`), product pages, covers and downloads are public even when `AGENTVILLE_PASSWORD` is set; everything else stays private.
+- Money goes to your Stripe account. Nothing here markets the products, so sales depend on people finding the store.
+- While nothing can be sold, the studio stops starting new products once three approved ones are waiting, so it does not spend your usage.
 
 ## Running it on a server
 

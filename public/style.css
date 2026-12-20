@@ -61,7 +61,8 @@ main { max-width: 1120px; margin: 0 auto; padding: 32px 28px 80px; }
 .kind.romance, .kind.marriage, .kind.expecting { color: var(--love); }
 .kind.birth, .kind.milestone, .kind.friendship, .kind.reconciliation { color: var(--accent); }
 .kind.conflict, .kind.breakup, .kind.drift { color: var(--bad); }
-.kind.goal, .kind.system, .kind.founding { color: var(--warm); }
+.kind.goal, .kind.system, .kind.founding, .kind.pitch, .kind.studio, .kind.review { color: var(--warm); }
+.kind.launch, .kind.sale { color: var(--accent); }
 .event.big .summary { font-weight: 600; }
 .event .open { margin-left: 8px; font-size: 13px; color: var(--muted); cursor: pointer; background: none; border: 0; padding: 0; font-family: inherit; }
 .event .open:hover { color: var(--text); }

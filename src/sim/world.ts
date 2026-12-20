@@ -27,6 +27,8 @@ export class World {
   private busy = false;
   private timer: NodeJS.Timeout | undefined;
   private announcedPause = 0;
+  /** Extra work run every tick after conversations (for example the studio). */
+  jobs: ((tick: number) => Promise<void>)[] = [];
 
   private store: Store;
   private brain: Brain;
@@ -72,6 +74,7 @@ export class World {
       });
       await this.births(tick);
       if (hour >= 7 && hour <= 22) await this.socialise(tick);
+      for (const job of this.jobs) await job(tick).catch((e) => console.error("job failed:", e));
       if (hour === 22) await this.reflect(tick);
       this.noteQuietPeriods(tick);
     } finally {
@@ -251,7 +254,7 @@ export class World {
 
   private townNews(): string[] {
     return this.store
-      .events(5, undefined, ["romance", "breakup", "marriage", "birth", "conflict", "reconciliation", "friendship", "milestone", "expecting"])
+      .events(5, undefined, ["romance", "breakup", "marriage", "birth", "conflict", "reconciliation", "friendship", "milestone", "expecting", "launch", "sale", "review"])
       .map((e) => e.summary);
   }
 

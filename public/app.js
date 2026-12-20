@@ -59,13 +59,15 @@ const FILTERS = {
   Conversations: ["conversation"],
   Relationships: ["friendship", "conflict", "reconciliation", "drift", "romance", "breakup", "marriage"],
   Family: ["romance", "marriage", "expecting", "birth"],
+  Work: ["pitch", "studio", "review", "launch", "sale"],
   Life: ["milestone", "birthday", "goal", "founding", "system"],
 };
-const BIG = new Set(["romance", "marriage", "birth", "breakup", "expecting", "reconciliation"]);
+const BIG = new Set(["romance", "marriage", "birth", "breakup", "expecting", "reconciliation", "launch", "sale"]);
 const KIND_LABEL = {
   conversation: "", friendship: "Friendship", conflict: "Conflict", reconciliation: "Made up", drift: "Drift", romance: "Romance",
   breakup: "Break-up", marriage: "Wedding", expecting: "Expecting", birth: "Birth", milestone: "Milestone", birthday: "Birthday",
   goal: "New goal", founding: "Founding", system: "System",
+  pitch: "Pitch", studio: "Studio", review: "Review", launch: "Launch", sale: "Sale",
 };
 let townFilter = "All";
 const opened = new Set();
@@ -272,12 +274,59 @@ async function families() {
 }
 
 // ---------------------------------------------------------------------------
-// Studio (phase 2)
+// Studio
 
-function studio() {
+const STAGE = { drafting: "Writing", designing: "Cover design", listing: "Listing", review: "In review", ready: "Approved", published: "On sale", shelved: "Shelved" };
+const money = (n) => `$${Number(n).toFixed(2)}`;
+
+async function studio() {
+  const s = await api("/api/studio");
+  const inWork = s.products.filter((p) => ["drafting", "designing", "listing", "review"].includes(p.stage));
+  const done = s.products.filter((p) => !inWork.includes(p));
+  const row = (p) => `<tr>
+    <td class="name"><a href="#/product/${p.id}">${esc(p.title)}</a><div class="faint" style="font-size:13px">${esc(p.kind)} for ${esc(p.audience)}</div></td>
+    <td>${esc(STAGE[p.stage] ?? p.stage)}${p.revisions ? ` <span class="faint">· rev ${p.revisions}</span>` : ""}${p.error ? ` <span class="down" title="${esc(p.error)}">· error</span>` : ""}</td>
+    <td>${Object.values(p.team).filter(Boolean).map(personLink).join(", ")}</td>
+    <td class="mono">$${p.price}</td><td class="mono">${p.sales}</td><td class="mono">${money(p.revenue)}</td>
+  </tr>`;
+  const table = (list) => `<table class="table"><thead><tr><th>Product</th><th>Stage</th><th>Team</th><th>Price</th><th>Sold</th><th>Revenue</th></tr></thead><tbody>${list.map(row).join("")}</tbody></table>`;
   view.innerHTML = `<h1>Studio</h1>
-    <div class="notice">The studio opens in the next phase. Residents will research, write, design and sell real digital products,
-    and their work here will feed back into their lives: pay, pride, rivalries and partnerships.</div>`;
+    <p class="muted" style="margin-top:6px">Residents research, write, design, price and review digital guides. Real sales pay the team in town credits.</p>
+    <div class="stats" style="grid-template-columns:repeat(4,1fr);margin:24px 0">
+      <div class="stat"><b>${money(s.totals.revenueCents / 100)}</b><span>real revenue</span></div>
+      <div class="stat"><b>${s.totals.sales}</b><span>sales</span></div>
+      <div class="stat"><b>${s.products.filter((p) => p.stage === "published").length}</b><span>on sale</span></div>
+      <div class="stat"><b>${inWork.length}</b><span>in the works</span></div>
+    </div>
+    ${s.canSell ? `<div class="notice">Selling through Stripe${s.stripeTestMode ? " in <b>test mode</b>" : ""}. Public store: <a href="/store" target="_blank">${esc(s.publicUrl)}/store</a></div>`
+      : `<div class="notice warn">Not selling yet. Products are made and reviewed, then wait as "Approved". To sell them, start the server with <span class="mono">STRIPE_SECRET_KEY</span> and <span class="mono">PUBLIC_URL</span> (see README).</div>`}
+    <h2>In the works</h2>${inWork.length ? table(inWork) : `<p class="muted">${s.products.filter((p) => p.stage === "ready").length >= 3 ? "Paused: three approved products are waiting to go on sale, so the studio saves your usage until they do." : "Nothing right now. The studio works 9:00 to 17:00, town time."}</p>`}
+    <h2>Catalogue</h2>${done.length ? table(done) : `<p class="muted">No finished products yet.</p>`}`;
+}
+
+async function product(id) {
+  const p = await api(`/api/product?id=${id}`);
+  const title = p.listing?.title ?? p.idea.title;
+  view.innerHTML = `<div class="person-head"><div><h1>${esc(title)}</h1>
+      <div class="meta">${esc(STAGE[p.stage] ?? p.stage)} · ${esc(p.idea.kind)} for ${esc(p.idea.audience)} · started ${esc(p.created)}${p.words ? ` · ${p.words} words` : ""}</div></div>
+      <div class="goal">${p.link_url ? `<a class="btn primary" href="/store/${esc(p.slug)}" target="_blank">Store page</a>` : ""}
+      ${p.stage === "ready" ? `<button class="btn" id="publish">Publish now</button>` : ""}
+      ${p.content ? `<a class="btn" href="/api/product/pdf?id=${p.id}" target="_blank">PDF</a>` : ""}</div></div>
+    ${p.error ? `<div class="notice warn">${esc(p.error)}</div>` : ""}
+    <div class="cols"><div>
+      <h2>Team</h2><dl class="kv">${Object.entries(p.team).map(([role, m]) => `<dt>${esc(role)}</dt><dd>${personLink(m)}</dd>`).join("")}</dl>
+      <h2>The idea</h2><p>${esc(p.idea.problem)}</p><p class="muted">“${esc(p.idea.pitch)}”</p>
+      <h2>Outline</h2><ol>${p.idea.outline.map((s) => `<li>${esc(s.heading)}</li>`).join("")}</ol>
+      ${p.review_notes ? `<h2>Review${p.review_score ? ` · ${p.review_score}/10` : ""}</h2><p>${esc(p.review_notes)}</p>` : ""}
+    </div><div>
+      ${p.cover ? `<h2>Cover</h2><img src="/api/product/cover?id=${p.id}" alt="" style="width:240px;border:1px solid var(--line);border-radius:4px">` : ""}
+      ${p.listing ? `<h2>Listing · $${p.listing.priceUsd}</h2><p><b>${esc(p.listing.tagline)}</b></p><p style="white-space:pre-line">${esc(p.listing.description)}</p>` : ""}
+      ${p.salesList.length ? `<h2>Sales</h2><ul class="now">${p.salesList.map((s) => `<li><span class="mono">${esc(s.at.slice(0, 16).replace("T", " "))}</span><span>${money(s.amount)}</span></li>`).join("")}</ul>` : ""}
+    </div></div>`;
+  document.getElementById("publish")?.addEventListener("click", async (ev) => {
+    ev.target.disabled = true;
+    try { await api("/api/product/publish", { id: p.id }); product(id); } catch (e) { alert(e.message); ev.target.disabled = false; }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +351,9 @@ async function settings() {
       <div class="field"><label>Reflections per day<small>Evening reflections that turn memories into lessons.</small></label><input type="number" name="reflectionsPerDay" value="${st.reflectionsPerDay}" min="0" max="30"></div>
       <div class="field"><label>Subscription models<small>Everyday talk / deep thinking</small></label><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><input type="text" name="cliChatModel" value="${esc(st.cliChatModel)}"><input type="text" name="cliDeepModel" value="${esc(st.cliDeepModel)}"></div></div>
       <div class="field"><label>API models<small>Everyday talk / deep thinking</small></label><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><input type="text" name="apiChatModel" value="${esc(st.apiChatModel)}"><input type="text" name="apiDeepModel" value="${esc(st.apiDeepModel)}"></div></div>
+      <div class="field"><label>Studio<small>Residents make products during work hours.</small></label><div>
+        <label class="radio"><input type="radio" name="studioEnabled" value="on" ${st.studioEnabled ? "checked" : ""}> Open</label>
+        <label class="radio"><input type="radio" name="studioEnabled" value="off" ${st.studioEnabled ? "" : "checked"}> Closed</label></div></div>
       <div class="field"><span></span><div><button class="btn primary" type="submit">Save</button> <span id="saved" class="muted"></span></div></div>
     </form>
     <h2>Danger zone</h2>
@@ -330,6 +382,7 @@ const routes = [
   [/^#\/person\/(\d+)$/, "people", (m) => person(m[1])],
   [/^#\/families$/, "families", families],
   [/^#\/studio$/, "studio", studio],
+  [/^#\/product\/(\d+)$/, "studio", (m) => product(m[1])],
   [/^#\/settings$/, "settings", settings],
 ];
 let current = "town";
