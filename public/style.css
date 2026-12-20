@@ -185,3 +185,5 @@ form.fate label { display: grid; gap: 4px; font-size: 13px; color: var(--muted);
   .rels li { grid-template-columns: 1fr 90px; }
   .rels li .bar-track { display: none; }
 }
+
+.post{border-bottom:1px solid var(--line);padding:12px 0}

@@ -221,4 +221,7 @@ export interface Settings {
   /** New adults move to town now and then, while there is room. */
   immigration: boolean;
   maxPopulation: number;
+  /** A resident posts about the town's products on the owner's connected accounts. */
+  marketingEnabled: boolean;
+  postsPerDay: number;
 }

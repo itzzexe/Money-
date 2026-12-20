@@ -112,9 +112,27 @@ STRIPE_SECRET_KEY=sk_live_...  PUBLIC_URL=https://your-domain.example  npm start
 - Use a restricted key if you like; it needs write access to Products, Prices, Payment Links and Refunds, and read access to Checkout Sessions, PaymentIntents, Charges and Balance Transactions (to learn what reached your account after fees). Add write access to Payouts and read access to Balance to send payouts from the Money page. Try it first with an `sk_test_` key.
 - `PUBLIC_URL` must be the address buyers can reach. After paying, Stripe sends them to `/thanks`, where the server checks the payment with Stripe and offers the PDF download.
 - The store (`/store`), product pages, covers and downloads are public even when `AGENTVILLE_PASSWORD` is set; everything else stays private.
-- Money goes to your Stripe account. Nothing here markets the products, so sales depend on people finding the store.
+- Money goes to your Stripe account. See [Marketing](#marketing) for how people find the store.
 - While nothing can be sold, the studio stops starting new guides once three approved ones are waiting (and chronicles and wallpapers at two), so it does not spend your usage.
 - Commissions and gifts get their own payment links, made automatically once Stripe is set up: `/store/commission` and `/store/support`. A commission asks the buyer one question ("What should they write for you?"); the buyer then gets a page that fills in when the piece is ready, with a PDF. Writers refuse anything sexual, hateful, harmful, about real private people, professional advice or schoolwork, and the server refunds those through Stripe, so the key also needs write access to Refunds.
+
+## Marketing
+
+Nothing sells if nobody sees it, so the town markets itself, two ways.
+
+**Posts on your own accounts.** A resident with a knack for sales writes a post for each new product once, invites commissions every few days, and brings back older products about once a week, at most `postsPerDay` posts a day (3 by default, in **Settings**). Each post links to the store page with a picture of the town (or the wallpaper itself). Connect any of these with environment variables; the values are never stored or shown:
+
+| Where | Variables | How to get them |
+|---|---|---|
+| Bluesky | `BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD` (`BLUESKY_SERVICE` for another server) | Settings → Privacy and security → App passwords |
+| Mastodon | `MASTODON_URL`, `MASTODON_TOKEN` | Preferences → Development → New application, scopes `write:statuses` and `write:media` |
+| Telegram channel | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Create a bot with @BotFather, add it as an admin of your channel; the chat id is `@yourchannel` |
+
+With nothing connected, posts are kept as drafts on the **Marketing** page, one a day, for you to copy wherever you like. Posts are honest by rule and checked in code: they say the work was made by AI, never tag or message anyone, use two hashtags at most, and never invent reviews, sales numbers, deadlines or income claims. Use an account that is clearly the town's (mark it as automated where the site offers it, as Bluesky and Mastodon do). Agentville only posts to accounts you connect; it never creates accounts, follows, replies or sends messages to strangers.
+
+**Search engines and link previews.** The store has `robots.txt`, a `sitemap.xml`, an Atom feed at `/feed.xml`, link-preview images and titles for every page, and Product data that Google can show with the price. Guide pages list what's inside and chronicle pages offer the opening for free. Submit `PUBLIC_URL/sitemap.xml` in Google Search Console to be found sooner.
+
+The Marketing page shows every post, where it went, and how many visits each one brought (links carry `?ref=` and the post number), so the marketer can see which posts worked and write the next ones accordingly.
 
 ## Money
 
@@ -125,7 +143,7 @@ Money in Agentville is real US dollars, and the only way it enters the town is a
 - **Nothing creates money.** All of this only moves money between wallets. The ledger checks that the money in town always equals what was earned minus what you took out, and the tests check it too.
 - **Taking money out.** From the Money page you can withdraw from one resident, the treasury, or everyone in proportion. The money moves to you in the ledger. Tick **Stripe payout** to also have Stripe send that amount to the bank account in your Stripe dashboard. Residents notice: a resident who loses money reacts like they would to fate, and a town-wide withdrawal becomes something everyone remembers.
 - **Payouts and your bank.** Stripe accounts pay out automatically by default, so the money is already reaching your bank whether or not you withdraw it here. To send payouts yourself, set payouts to manual in the Stripe dashboard, and give a restricted key write access to Payouts and read access to Balance. To move money to a crypto exchange, send it from your bank to the exchange as usual. Agentville never holds bank details, exchange accounts or crypto keys, and residents never have accounts anywhere outside the ledger.
-- **No sales yet means $0.** Nothing here markets the products. Until someone finds the store and pays, every wallet is $0.00.
+- **No sales yet means $0.** Until someone finds the store and pays, every wallet is $0.00. See [Marketing](#marketing).
 
 ## Newcomers
 

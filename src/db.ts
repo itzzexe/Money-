@@ -117,6 +117,8 @@ export const DEFAULT_SETTINGS: Settings = {
   studioMaxActive: 1,
   immigration: true,
   maxPopulation: 60,
+  marketingEnabled: true,
+  postsPerDay: 3,
 };
 
 type Row = Record<string, unknown>;

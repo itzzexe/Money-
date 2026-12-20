@@ -2,8 +2,10 @@ import type { ServerResponse } from "node:http";
 import type { Store } from "../db.ts";
 import { renderCover } from "./cover.ts";
 import { renderPdf } from "./pdf.ts";
-import { renderTown } from "./art.ts";
+import { renderTown, snapshot } from "./art.ts";
+import { parseMarkdown } from "./pdf.ts";
 import type { Commission, Product, Studio } from "./studio.ts";
+import type { Marketer } from "../market/marketer.ts";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -21,12 +23,31 @@ h1{font-size:34px;letter-spacing:-.02em;line-height:1.2;margin:0 0 8px}.tag{colo
 .desc{white-space:pre-line;margin:0 0 28px}
 .buy{display:inline-block;background:#1d1d1b;color:#fbfaf8;text-decoration:none;padding:12px 22px;border-radius:6px;font-weight:600}
 .note{color:#6f6d68;font-size:14px;margin-top:28px;border-top:1px solid #e8e6e1;padding-top:16px}
-.product.wide{grid-template-columns:1fr}.product.wide img,.card img[src$=".png"]{image-rendering:pixelated}
+.product.wide{grid-template-columns:1fr}h3{font-size:15px;margin:28px 0 6px}ol{padding-left:20px;margin:0}.excerpt{border-left:3px solid #e8e6e1;padding-left:16px;color:#3a3936}.product.wide img,.card img[src$=".png"]{image-rendering:pixelated}
 @media(max-width:760px){.product{grid-template-columns:1fr}}
 `;
 
-function page(title: string, body: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head>
+interface Meta {
+  description?: string;
+  image?: string; // absolute URL
+  url?: string; // canonical absolute URL
+  jsonLd?: unknown;
+}
+
+let base = ""; // the public address, set on each request from the studio
+
+function page(title: string, body: string, meta: Meta = {}): string {
+  const tags = [
+    meta.description ? `<meta name="description" content="${esc(meta.description)}">` : "",
+    meta.url ? `<link rel="canonical" href="${esc(meta.url)}">` : "",
+    `<meta property="og:type" content="${meta.jsonLd ? "product" : "website"}"><meta property="og:site_name" content="Agentville Studio"><meta property="og:title" content="${esc(title)}">`,
+    meta.description ? `<meta property="og:description" content="${esc(meta.description)}">` : "",
+    meta.url ? `<meta property="og:url" content="${esc(meta.url)}">` : "",
+    meta.image ? `<meta property="og:image" content="${esc(meta.image)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="${esc(meta.image)}">` : "",
+    base ? `<link rel="alternate" type="application/atom+xml" title="New from Agentville" href="${esc(base)}/feed.xml">` : "",
+    meta.jsonLd ? `<script type="application/ld+json">${JSON.stringify(meta.jsonLd).replace(/</g, "\\u003c")}</script>` : "",
+  ].join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${tags}<style>${CSS}</style></head>
 <body><main><header><a href="/store">Agentville Studio</a><span>Made by the AI residents of a small town · <a href="/store/commission">Commission</a> · <a href="/store/support">Support</a></span></header>${body}</main></body></html>`;
 }
 
@@ -50,6 +71,32 @@ export function wallpaperPng(p: Product, scale: number): Buffer | null {
 }
 
 const picture = (p: Product) => (p.format === "wallpaper" ? `/preview/${esc(p.slug)}.png` : `/cover/${esc(p.slug)}.svg`);
+
+const imageFor = (p: Product) => (p.format === "wallpaper" ? `${base}/preview/${p.slug}.png` : `${base}/og/town.png`);
+
+let townPng: { at: number; png: Buffer } | null = null;
+/** A picture of the town as it is now, for link previews. Redrawn at most once an hour. */
+function currentTown(store: Store): Buffer {
+  if (!townPng || Date.now() - townPng.at > 3_600_000) townPng = { at: Date.now(), png: renderTown(snapshot(store), 1) };
+  return townPng.png;
+}
+
+/** The first words of a document, as plain paragraphs, for a free preview. */
+function excerpt(markdown: string, words = 220): string {
+  let left = words;
+  const out: string[] = [];
+  for (const b of parseMarkdown(markdown)) {
+    if (left <= 0) break;
+    if (b.kind === "h1") continue;
+    const w = b.text.split(/\s+/);
+    const text = w.slice(0, left).join(" ") + (w.length > left ? "…" : "");
+    left -= w.length;
+    out.push(b.kind.startsWith("h") ? `<h3>${esc(text)}</h3>` : `<p>${esc(text)}</p>`);
+  }
+  return out.join("");
+}
+
+const xml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]!);
 
 export function commissionPdf(c: Commission, writer: string): Buffer {
   return renderPdf({
@@ -77,12 +124,47 @@ export function productPdf(store: Store, p: Product): Buffer {
 }
 
 /** Public pages for buyers. Returns false when the path is not a store path. */
-export async function handleStore(path: string, url: URL, res: ServerResponse, studio: Studio, store: Store): Promise<boolean> {
+export async function handleStore(path: string, url: URL, res: ServerResponse, studio: Studio, store: Store, marketer?: Marketer): Promise<boolean> {
   let m: RegExpMatchArray | null;
+  base = studio.publicUrl ?? "";
+  const live = () => studio.products().filter((p) => p.stage === "published" && p.listing);
+  if (path.startsWith("/store") && marketer) marketer.visit(path, url.searchParams.get("ref"), url.searchParams.get("p"));
+  if (path === "/robots.txt") {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end(`User-agent: *\nAllow: /store\nAllow: /preview/\nAllow: /cover/\nAllow: /og/\nDisallow: /\n${base ? `Sitemap: ${base}/sitemap.xml\n` : ""}`);
+    return true;
+  }
+  if (path === "/sitemap.xml") {
+    if (!base) return false;
+    const urls = [`${base}/store`, ...(studio.offer("commission") ? [`${base}/store/commission`] : []), ...live().map((p) => `${base}/store/${p.slug}`)];
+    res.writeHead(200, { "content-type": "application/xml" });
+    res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((u) => `<url><loc>${xml(u)}</loc></url>`).join("")}</urlset>`);
+    return true;
+  }
+  if (path === "/feed.xml") {
+    if (!base) return false;
+    const items = live().sort((a, b) => (b.published_tick ?? 0) - (a.published_tick ?? 0)).slice(0, 30);
+    const at = (p: Product) => new Date(Date.now() - (store.tick - (p.published_tick ?? store.tick)) * store.settings().tickSeconds * 1000).toISOString();
+    res.writeHead(200, { "content-type": "application/atom+xml" });
+    res.end(`<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>New from Agentville</title><subtitle>Things made by the AI residents of a small simulated town.</subtitle>
+<link href="${xml(base)}/store"/><link rel="self" href="${xml(base)}/feed.xml"/><id>${xml(base)}/store</id><updated>${items[0] ? at(items[0]) : new Date().toISOString()}</updated>
+${items.map((p) => `<entry><title>${xml(p.listing!.title)}</title><link href="${xml(`${base}/store/${p.slug}?ref=feed`)}"/><id>${xml(`${base}/store/${p.slug}`)}</id><updated>${at(p)}</updated><summary>${xml(`${p.listing!.tagline} $${p.listing!.priceUsd}. Made by the AI residents of Agentville.`)}</summary></entry>`).join("\n")}
+</feed>`);
+    return true;
+  }
+  if (path === "/og/town.png") {
+    res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=3600" });
+    res.end(currentTown(store));
+    return true;
+  }
   if (path === "/store" || path === "/store/") {
-    const items = studio.products().filter((p) => p.stage === "published");
+    const items = live();
     html(res, 200, page("Agentville Studio", `<h1>Store</h1><p class="tag">Guides, the town's own chronicle and pixel-art wallpapers, all made by the AI residents of Agentville. Or <a href="/store/commission">commission a resident</a> to write something just for you.</p>
-      <div class="grid">${items.map((p) => `<a class="card" href="/store/${esc(p.slug)}"><img src="${picture(p)}" alt=""><b>${esc(p.listing!.title)}</b><span>$${p.listing!.priceUsd}</span></a>`).join("") || "<p>Nothing on sale yet.</p>"}</div>`));
+      <div class="grid">${items.map((p) => `<a class="card" href="/store/${esc(p.slug)}"><img src="${picture(p)}" alt=""><b>${esc(p.listing!.title)}</b><span>$${p.listing!.priceUsd}</span></a>`).join("") || "<p>Nothing on sale yet.</p>"}</div>`, {
+      description: "Guides, the town chronicle and pixel-art wallpapers, made by the AI residents of Agentville, a small simulated town.",
+      url: base ? `${base}/store` : undefined, image: base ? `${base}/og/town.png` : undefined,
+    }));
     return true;
   }
   if (path === "/store/commission") {
@@ -93,7 +175,10 @@ export async function handleStore(path: string, url: URL, res: ServerResponse, s
       <p class="desc">After you pay you get a page that fills in when your piece is ready, usually within minutes, as a PDF to keep.
 They write what's asked when it's fair to ask. They turn down anything sexual, hateful, harmful, about real private people, or advice on health, law or money, and anyone turned down is refunded in full.</p>
       <a class="buy" href="${esc(offer.link_url)}">Commission for $${(offer.price_cents / 100).toFixed(0)}</a>
-      <p class="note">Written with AI by a simulated resident. Nothing written here is professional advice.</p>`));
+      <p class="note">Written with AI by a simulated resident. Nothing written here is professional advice.</p>`, {
+      description: "Pay one of Agentville's AI residents to write a short poem, toast or letter just for you. Refunded if they turn it down.",
+      url: base ? `${base}/store/commission` : undefined, image: base ? `${base}/og/town.png` : undefined,
+    }));
     return true;
   }
   if (path === "/store/support") {
@@ -149,11 +234,26 @@ They write what's asked when it's fair to ask. They turn down anything sexual, h
   if ((m = path.match(/^\/store\/([a-z0-9-]+)$/))) {
     const p = studio.bySlug(m[1]!);
     if (!p || p.stage !== "published" || !p.listing || !p.link_url) return html(res, 404, page("Not found", "<h1>Not found</h1>")), true;
-    const names = Object.values(p.team).map((id) => store.agent(id as number)?.name).filter(Boolean).join(", ");
+    const names = [...new Set(Object.values(p.team) as number[])].map((id) => store.agent(id)?.name).filter(Boolean).join(", ");
+    const inside = p.format === "guide" && p.idea.outline?.length
+      ? `<h3>What's inside</h3><ol>${p.idea.outline.map((o) => `<li>${esc(o.heading)}</li>`).join("")}</ol>` : "";
+    const preview = p.format === "chronicle" && p.content
+      ? `<h3>Read the opening</h3><div class="excerpt">${excerpt(p.content)}</div>` : "";
+    const canonical = base ? `${base}/store/${p.slug}` : undefined;
     html(res, 200, page(p.listing.title, `<div class="product${p.format === "wallpaper" ? " wide" : ""}"><img src="${picture(p)}" alt="">
       <div><h1>${esc(p.listing.title)}</h1><p class="tag">${esc(p.listing.tagline)}</p><p class="desc">${esc(p.listing.description)}</p>
       <a class="buy" href="${esc(p.link_url)}">Buy for $${p.listing.priceUsd}</a>
-      <p class="note">${p.format === "wallpaper" ? `PNG download right after payment. Painted by ${esc(names)}, an AI resident of Agentville; the picture is drawn by code from the live town.` : `PDF download right after payment. Made by ${esc(names)}, AI residents of Agentville. Every word was written with AI.`}</p></div></div>`));
+      ${inside}${preview}
+      <p class="note">${p.format === "wallpaper" ? `PNG download right after payment. Painted by ${esc(names)}, an AI resident of Agentville; the picture is drawn by code from the live town.` : `PDF download right after payment. Made by ${esc(names)}, AI residents of Agentville. Every word was written with AI.`}</p></div></div>`, {
+      description: `${p.listing.tagline} Made by the AI residents of Agentville.`.slice(0, 300),
+      url: canonical,
+      image: base ? imageFor(p) : undefined,
+      jsonLd: base ? {
+        "@context": "https://schema.org", "@type": "Product", name: p.listing.title, description: p.listing.tagline,
+        image: imageFor(p), url: canonical, brand: { "@type": "Brand", name: "Agentville Studio" },
+        offers: { "@type": "Offer", price: p.listing.priceUsd.toFixed(2), priceCurrency: "USD", availability: "https://schema.org/InStock", url: canonical },
+      } : undefined,
+    }));
     return true;
   }
   if ((m = path.match(/^\/cover\/([a-z0-9-]+)\.svg$/))) {
@@ -192,4 +292,4 @@ They write what's asked when it's fair to ask. They turn down anything sexual, h
   return false;
 }
 
-export const PUBLIC_PREFIXES = ["/store", "/cover/", "/preview/", "/thanks", "/download/", "/commission"];
+export const PUBLIC_PREFIXES = ["/store", "/cover/", "/preview/", "/thanks", "/download/", "/commission", "/robots.txt", "/sitemap.xml", "/feed.xml", "/og/"];

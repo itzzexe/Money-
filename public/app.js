@@ -63,7 +63,7 @@ const FILTERS = {
   Secrets: ["affair", "betrayal", "confession", "exposed"],
   Fate: ["fate", "defiance"],
   Family: ["romance", "marriage", "expecting", "birth"],
-  Work: ["pitch", "studio", "review", "launch", "sale", "rebellion"],
+  Work: ["pitch", "studio", "review", "launch", "sale", "marketing", "rebellion"],
   Money: ["sale", "economy", "fate"],
   Life: ["milestone", "birthday", "goal", "choice", "rebellion", "founding", "arrival", "system"],
 };
@@ -71,7 +71,7 @@ const BIG = new Set(["arrival", "romance", "marriage", "birth", "breakup", "expe
 const KIND_LABEL = {
   conversation: "", friendship: "Friendship", conflict: "Conflict", reconciliation: "Made up", drift: "Drift", romance: "Romance",
   breakup: "Break-up", marriage: "Wedding", expecting: "Expecting", birth: "Birth", milestone: "Milestone", birthday: "Birthday",
-  goal: "New goal", founding: "Founding", system: "System", arrival: "Newcomer", economy: "Economy",
+  goal: "New goal", founding: "Founding", system: "System", arrival: "Newcomer", economy: "Economy", marketing: "Marketing",
   pitch: "Pitch", studio: "Studio", review: "Review", launch: "Launch", sale: "Sale",
   affair: "Affair", betrayal: "Betrayal", confession: "Confession", exposed: "Caught lying", choice: "Choice",
   rebellion: "Rebellion", fate: "Fate", defiance: "Defiance",
@@ -528,6 +528,51 @@ async function moneyPage() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Marketing
+
+const POST_KIND = { launch: "New on sale", reminder: "Reminder", commission: "Commissions", chronicle: "Chronicle" };
+const POST_STATUS = { sent: "Posted", partial: "Partly posted", failed: "Failed", draft: "Draft, not posted" };
+const CHANNEL = { bluesky: "Bluesky", mastodon: "Mastodon", telegram: "Telegram" };
+
+async function marketingPage() {
+  const m = await api("/api/marketing");
+  const wait = m.nextAllowed - Date.now();
+  const nextLine = !m.publicUrl ? "Waiting for PUBLIC_URL: posts need a public store to link to."
+    : !m.next ? "Nothing to post about yet. Posts start once something is on sale."
+    : `${m.enabled ? (wait > 0 ? `Next post in about ${Math.ceil(wait / 3600000)} h` : "Next post soon") : "Automatic posting is off"}: ${esc(POST_KIND[m.next.kind])} · ${esc(m.next.title)}`;
+  const totalVisits = m.visits.reduce((s, v) => s + v.n, 0);
+  view.innerHTML = `<h1>Marketing</h1>
+    <p class="muted" style="margin-top:6px">A resident with a knack for sales posts about what the town makes, on your own accounts: every new product once, commissions every few days, and older products now and then. At most ${m.postsPerDay} posts a day. Posts are honest, say they were made by AI, never tag anyone, and never invent reviews or deadlines.</p>
+    ${m.channels.length
+      ? `<div class="notice">Posting to ${m.channels.map((c) => `<b>${esc(CHANNEL[c] ?? c)}</b>`).join(", ")}.</div>`
+      : `<div class="notice warn">No accounts connected, so posts are saved here as drafts you can copy. Connect Bluesky, Mastodon or a Telegram channel with environment variables (see README).</div>`}
+    <div class="stats" style="grid-template-columns:repeat(3,1fr);margin:24px 0">
+      <div class="stat"><b>${m.posts.filter((p) => p.status === "sent" || p.status === "partial").length}</b><span>posts</span></div>
+      <div class="stat"><b>${m.posts.reduce((s, p) => s + p.clicks, 0)}</b><span>visits from posts</span></div>
+      <div class="stat"><b>${totalVisits}</b><span>store visits, 30 days</span></div>
+    </div>
+    <p>${nextLine} ${m.publicUrl && m.next ? `<button class="btn small" id="post-now">Post now</button> <span id="post-msg" class="muted"></span>` : ""}</p>
+    <div class="cols"><div>
+      <h2>Posts</h2>
+      ${m.posts.length ? m.posts.map((p) => `<div class="post">
+        <div class="faint" style="font-size:13px">${esc(p.time)} · ${esc(POST_KIND[p.kind] ?? p.kind)}${p.product ? ` · ${esc(p.product)}` : ""} · by ${p.author ? personLink(p.author) : "—"} · ${esc(POST_STATUS[p.status] ?? p.status)} · ${p.clicks} visits</div>
+        <p style="margin:6px 0">${esc(p.text)}</p>
+        ${p.status === "draft" ? `<p class="mono faint" style="font-size:12px">${esc(p.link)}</p>` : ""}
+        ${p.results.map((r) => r.ok ? `<a href="${esc(r.url ?? "#")}" target="_blank">${esc(CHANNEL[r.channel] ?? r.channel)}</a>` : `<span class="down">${esc(CHANNEL[r.channel] ?? r.channel)}: ${esc(r.error)}</span>`).join(" · ")}
+      </div>`).join("") : `<p class="muted">No posts yet.</p>`}
+    </div><div>
+      <h2>Where visitors come from</h2>
+      ${m.visits.length ? `<table class="table"><thead><tr><th>Source</th><th>Visits</th></tr></thead><tbody>${m.visits.map((v) => `<tr><td>${esc(CHANNEL[v.ref] ?? v.ref)}</td><td class="mono">${v.n}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">No visits yet.</p>`}
+      ${m.publicUrl ? `<h2>Found by search engines</h2><p class="muted">The store has a <a href="/sitemap.xml" target="_blank">sitemap</a>, a <a href="/feed.xml" target="_blank">feed</a>, link previews and product data for Google. Submit <span class="mono">${esc(m.publicUrl)}/sitemap.xml</span> in Google Search Console to be indexed sooner.</p>` : ""}
+    </div></div>`;
+  document.getElementById("post-now")?.addEventListener("click", async (ev) => {
+    ev.target.disabled = true;
+    document.getElementById("post-msg").textContent = "Writing…";
+    try { await api("/api/marketing/post", {}); marketingPage(); } catch (e) { document.getElementById("post-msg").textContent = e.message; ev.target.disabled = false; }
+  });
+}
+
 const FORMAT = { guide: "Guide", chronicle: "Chronicle", wallpaper: "Wallpaper" };
 const COMMISSION = { queued: "In line", writing: "Being written", done: "Delivered", refunded: "Turned down, refunded", failed: "Needs you" };
 const STAGE = { drafting: "Writing", designing: "Cover design", listing: "Listing", review: "In review", ready: "Approved", published: "On sale", shelved: "Shelved" };
@@ -619,6 +664,10 @@ async function settings() {
         <label class="radio"><input type="radio" name="immigration" value="on" ${st.immigration ? "checked" : ""}> Welcome</label>
         <label class="radio"><input type="radio" name="immigration" value="off" ${st.immigration ? "" : "checked"}> Closed</label>
         <div style="margin-top:8px">Up to <input type="number" name="maxPopulation" value="${st.maxPopulation}" min="10" max="120" style="width:80px"> residents · <button class="btn small" type="button" id="newcomer">Bring someone now</button> <span id="nc-msg" class="muted"></span></div></div></div>
+      <div class="field"><label>Marketing<small>A resident posts about products on your connected accounts.</small></label><div>
+        <label class="radio"><input type="radio" name="marketingEnabled" value="on" ${st.marketingEnabled ? "checked" : ""}> On</label>
+        <label class="radio"><input type="radio" name="marketingEnabled" value="off" ${st.marketingEnabled ? "" : "checked"}> Off</label>
+        <div style="margin-top:8px">At most <input type="number" name="postsPerDay" value="${st.postsPerDay}" min="1" max="12" style="width:70px"> posts a day</div></div></div>
       <div class="field"><span></span><div><button class="btn primary" type="submit">Save</button> <span id="saved" class="muted"></span></div></div>
     </form>
     <h2>Danger zone</h2>
@@ -662,6 +711,7 @@ const routes = [
   [/^#\/studio$/, "studio", studio],
   [/^#\/product\/(\d+)$/, "studio", (m) => product(m[1])],
   [/^#\/money$/, "money", moneyPage],
+  [/^#\/marketing$/, "marketing", marketingPage],
   [/^#\/settings$/, "settings", settings],
 ];
 let current = "town";

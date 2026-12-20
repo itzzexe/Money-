@@ -224,7 +224,7 @@ export class Studio {
   }
 
   /** The best available person for a role, weighted by skill and energy. */
-  private pickFor(skill: SkillName, exclude: number[] = []): Agent | undefined {
+  pickFor(skill: SkillName, exclude: number[] = []): Agent | undefined {
     const pool = this.adults().filter((a) => !exclude.includes(a.id));
     if (!pool.length) return undefined;
     const scored = pool.map((a) => ({ a, s: a.skills[skill] * (0.6 + a.energy / 250) + Math.random() * 10 }));

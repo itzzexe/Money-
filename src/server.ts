@@ -18,6 +18,8 @@ import { commissionPdf, handleStore, productFile, PUBLIC_PREFIXES } from "./stud
 import { OWNER, STRIPE, TOWN, wallet } from "./econ/ledger.ts";
 import { Withdrawals, WithdrawError, type Source } from "./econ/withdraw.ts";
 import { ESCROW } from "./studio/studio.ts";
+import { Marketer } from "./market/marketer.ts";
+import { channelsFromEnv } from "./market/channels.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const publicDir = join(root, "public");
@@ -37,6 +39,8 @@ const world = new World(store, brain);
 const studio = new Studio(store, brain, Stripe.fromEnv(), process.env.PUBLIC_URL ?? null);
 world.jobs.push((tick) => studio.tick(tick));
 const withdrawals = new Withdrawals(store, world.ledger, studio.stripe);
+const marketer = new Marketer(store, brain, studio, channelsFromEnv());
+world.jobs.push(() => marketer.tick());
 if (store.getMeta("running") !== "0") world.start();
 
 // ---------------------------------------------------------------------------
@@ -163,6 +167,30 @@ const api: Record<string, (req: IncomingMessage, url: URL, body: any) => unknown
       });
     }
     return { ...out, taken };
+  },
+  "GET /api/marketing": () => {
+    const n = names();
+    const next = marketer.nextUp();
+    return {
+      enabled: store.settings().marketingEnabled,
+      postsPerDay: store.settings().postsPerDay,
+      channels: marketer.channels.map((c) => c.name),
+      publicUrl: studio.publicUrl,
+      nextAllowed: marketer.nextAllowed(),
+      next: next ? { kind: next.kind, title: next.product?.listing?.title ?? "Commissions" } : null,
+      visits: marketer.visitsBySource(30),
+      posts: marketer.posts(40).map((p) => ({
+        ...p, time: stamp(p.tick), author: p.author_id ? { id: p.author_id, name: n.get(p.author_id) ?? "former resident" } : null,
+        product: p.product_id ? studio.product(p.product_id)?.listing?.title ?? null : null,
+      })),
+    };
+  },
+  "POST /api/marketing/post": async () => {
+    if (!studio.publicUrl) throw new HttpError(400, "Set PUBLIC_URL first: posts need a store to link to");
+    if (!marketer.nextUp()) throw new HttpError(400, "Nothing to post about yet: nothing is on sale");
+    const post = await marketer.postNext(true);
+    if (!post) throw new HttpError(503, brain.lastError || "The model is resting. Try again later.");
+    return post;
   },
   "POST /api/newcomer": async () => {
     if (!world.hasRoom()) throw new HttpError(400, "Every lot in town is taken");
@@ -321,6 +349,9 @@ const api: Record<string, (req: IncomingMessage, url: URL, body: any) => unknown
     num("maxCallsPerHour", 1, 2000);
     num("studioMaxActive", 1, 3);
     num("maxPopulation", 10, 120);
+    num("postsPerDay", 1, 12);
+    if (typeof body?.marketingEnabled === "boolean") next.marketingEnabled = body.marketingEnabled;
+    if (body?.marketingEnabled === "on" || body?.marketingEnabled === "off") next.marketingEnabled = body.marketingEnabled === "on";
     if (typeof body?.studioEnabled === "boolean") next.studioEnabled = body.studioEnabled;
     if (typeof body?.immigration === "boolean") next.immigration = body.immigration;
     if (body?.immigration === "on" || body?.immigration === "off") next.immigration = body.immigration === "on";
@@ -379,7 +410,7 @@ const server = createServer(async (req, res) => {
   try {
     const url0 = new URL(req.url ?? "/", "http://localhost");
     if (PUBLIC_PREFIXES.some((p) => url0.pathname.startsWith(p))) {
-      if (await handleStore(url0.pathname, url0, res, studio, store)) return;
+      if (await handleStore(url0.pathname, url0, res, studio, store, marketer)) return;
     }
     // Owner-only raw files.
     if (url0.pathname === "/api/product/pdf" || url0.pathname === "/api/product/cover" || url0.pathname === "/api/commission/pdf") {
