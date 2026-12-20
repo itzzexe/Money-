@@ -132,11 +132,11 @@ export function drawPerson(ctx, look, stage, x, y, opts = {}) {
 // ---------------------------------------------------------------------------
 // The ground, roads, river, trees and buildings. Drawn once into an image.
 
-function inRect(tx, ty, r) {
+export function inRect(tx, ty, r) {
   return tx >= r.x && tx < r.x + r.w && ty >= r.y && ty < r.y + r.h;
 }
 
-function tileKind(map, tx, ty) {
+export function tileKind(map, tx, ty) {
   const R = map.roads;
   if (ty >= R.river) return "water";
   if (ty === R.path) return "path";
@@ -304,12 +304,59 @@ function houseWindows(lot, style) {
   return w;
 }
 
+/** Everything that doesn't move: ground, trees, public places and houses. */
+export function drawBackground(ctx, map, houses) {
+  drawGround(ctx, map);
+  const r = rng(11);
+  for (let ty = 1; ty < map.h - 1; ty++) {
+    for (let tx = 0; tx < map.w; tx++) {
+      if (tileKind(map, tx, ty) !== "grass" || tileKind(map, tx, ty + 1) !== "grass") continue;
+      if (r() < 0.16) drawTree(ctx, tx * T + 8, ty * T + 6, r);
+    }
+  }
+  for (const p of map.places) drawPlace(ctx, p);
+  for (const h of houses) {
+    const lot = map.lots[h.lot];
+    if (lot) drawHouseBody(ctx, lot, h.style);
+  }
+}
+
+/** How dark it is at an hour of the day, 0 to 0.5. */
+export function darkness(hour) {
+  const t = hour;
+  if (t >= 22 || t < 5) return 0.5;
+  if (t < 7) return 0.5 - ((t - 5) / 2) * 0.45;
+  if (t >= 19) return 0.05 + ((t - 19) / 3) * 0.45;
+  return 0.05 * Math.max(0, 1 - Math.abs(t - 13) / 6);
+}
+
+/** The night sky over the town, and windows lit where someone is home and awake. */
+export function drawNight(ctx, map, houses, people, dark) {
+  if (dark > 0.02) {
+    ctx.fillStyle = `rgba(16, 24, 56, ${dark})`;
+    ctx.fillRect(0, 0, map.w * T, map.h * T);
+  }
+  for (const h of houses) {
+    const lot = map.lots[h.lot];
+    if (!lot) continue;
+    const lit = dark > 0.15 && people.some((p) => p.home_id === h.id && p.place === "home" && p.activity !== "asleep");
+    for (const [x, y] of houseWindows(lot, h.style)) {
+      px(ctx, lit ? "#ffd97a" : dark > 0.15 ? "#2c3550" : "#8fb3c9", x, y, 10, 9);
+      px(ctx, lit ? "#f5c55a" : "#6d8ea3", x + 4, y, 1, 9);
+      if (lit) {
+        ctx.fillStyle = "rgba(255, 217, 122, 0.18)";
+        ctx.fillRect(x - 4, y - 3, 18, 15);
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Where people stand
 
 const ROW_Y = (map) => [map.roads.lanes[0] + 0.5, map.roads.main + 1, map.roads.lanes[1] + 0.5, map.roads.path + 0.5].map((y) => y * T);
 
-function spot(map, houses, person, place) {
+export function spot(map, houses, person, place) {
   const h = hash(person.id, place.length, place.charCodeAt(0));
   const r = rng(h);
   if (place === "home" || !place) {
@@ -493,32 +540,14 @@ export class TownView {
     const c = document.createElement("canvas");
     c.width = this.base.w;
     c.height = this.base.h;
-    const ctx = c.getContext("2d");
-    drawGround(ctx, this.map);
-    // trees on open grass
-    const r = rng(11);
-    for (let ty = 1; ty < this.map.h - 1; ty++) {
-      for (let tx = 0; tx < this.map.w; tx++) {
-        if (tileKind(this.map, tx, ty) !== "grass" || tileKind(this.map, tx, ty + 1) !== "grass") continue;
-        if (r() < 0.16) drawTree(ctx, tx * T + 8, ty * T + 6, r);
-      }
-    }
-    for (const p of this.map.places) drawPlace(ctx, p);
-    for (const h of this.state?.houses ?? []) {
-      const lot = this.map.lots[h.lot];
-      if (lot) drawHouseBody(ctx, lot, h.style);
-    }
+    drawBackground(c.getContext("2d"), this.map, this.state?.houses ?? []);
     this.bg = c;
     this.bgKey = key;
     return c;
   }
 
-  darkness(hour, minute) {
-    const t = hour + minute;
-    if (t >= 22 || t < 5) return 0.5;
-    if (t < 7) return 0.5 - ((t - 5) / 2) * 0.45;
-    if (t >= 19) return 0.05 + ((t - 19) / 3) * 0.45;
-    return 0.05 * Math.max(0, 1 - Math.abs(t - 13) / 6);
+  darkness(hour) {
+    return darkness(hour);
   }
 
   frame(now) {
@@ -579,27 +608,8 @@ export class TownView {
       drawPerson(ctx, p.appearance, p.stage, w.x, w.y, { step: w.step, facing: w.facing });
     }
 
-    // night
-    const dark = this.darkness(this.state.hour, 0);
-    if (dark > 0.02) {
-      ctx.fillStyle = `rgba(16, 24, 56, ${dark})`;
-      ctx.fillRect(0, 0, this.base.w, this.base.h);
-    }
-    // windows: lit when someone is home and awake, or always faintly in the evening
-    for (const h of this.state.houses) {
-      const lot = this.map.lots[h.lot];
-      if (!lot) continue;
-      const home = this.state.people.filter((p) => p.home_id === h.id && p.place === "home");
-      const lit = dark > 0.15 && home.some((p) => p.activity !== "asleep");
-      for (const [x, y] of houseWindows(lot, h.style)) {
-        px(ctx, lit ? "#ffd97a" : dark > 0.15 ? "#2c3550" : "#8fb3c9", x, y, 10, 9);
-        px(ctx, lit ? "#f5c55a" : "#6d8ea3", x + 4, y, 1, 9);
-        if (lit) {
-          ctx.fillStyle = "rgba(255, 217, 122, 0.18)";
-          ctx.fillRect(x - 4, y - 3, 18, 15);
-        }
-      }
-    }
+    const dark = darkness(this.state.hour);
+    drawNight(ctx, this.map, this.state.houses, this.state.people, dark);
 
     // camera
     if (this.follow && this.selected) {

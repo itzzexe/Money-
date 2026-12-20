@@ -179,6 +179,7 @@ export interface ConversationResult {
   a_mood: string;
   b_mood: string;
   lie: { by: "A" | "B"; about: string } | null;
+  gift: { by: "A" | "B"; cents: number; why: string } | null;
 }
 
 export type LifeChoice = "none" | "change_occupation" | "stop_studio_work" | "return_to_studio_work" | "move_out" | "confess_secret";
@@ -217,4 +218,7 @@ export interface Settings {
   apiDeepModel: string;
   studioEnabled: boolean;
   studioMaxActive: number;
+  /** New adults move to town now and then, while there is room. */
+  immigration: boolean;
+  maxPopulation: number;
 }

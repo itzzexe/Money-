@@ -14,6 +14,7 @@ export interface Side {
   lessons: string[];
   partnerName: string | null;
   secrets: string[]; // what this person is hiding right now
+  walletCents: number; // real US dollars this person holds, in cents
 }
 
 export interface ConversationInput {
@@ -45,6 +46,7 @@ function describe(s: Side): string {
     `Current goal: ${s.agent.goal}`,
     `Mood right now: ${s.agent.mood}; energy ${Math.round(s.agent.energy)}/100`,
     `Partner: ${s.partnerName ?? "none"}`,
+    `Money in their wallet: $${(s.walletCents / 100).toFixed(2)} (real US dollars the town earned from real sales)`,
     `Feelings toward the other person: affinity ${Math.round(s.rel.affinity)} (-100..100), trust ${Math.round(s.rel.trust)}/100, attraction ${Math.round(s.rel.attraction)}/100. Sees them as: ${s.label}.`,
     `What they remember about the other person: ${s.memoriesAbout.length ? s.memoriesAbout.map((m) => `"${m}"`).join(" ") : "nothing specific yet"}`,
     `Things they have learned about life: ${s.lessons.length ? s.lessons.map((m) => `"${m}"`).join(" ") : "nothing written down yet"}`,
@@ -101,7 +103,8 @@ Return JSON with exactly these keys:
   "b_inner": "same for B",
   "a_mood": "A's mood afterwards, one or two words",
   "b_mood": "B's mood afterwards, one or two words",
-  "lie": null, or {"by": "A" or "B", "about": "what they lied about, one short sentence"} if one of them knowingly lied
+  "lie": null, or {"by": "A" or "B", "about": "what they lied about, one short sentence"} if one of them knowingly lied,
+  "gift": null, or {"by": "A" or "B", "cents": whole number of US cents, "why": "short reason"} if one of them actually handed the other money (a loan repaid, help, a debt, a bribe, generosity). Only what they can afford.
 }`;
 
   return {
@@ -138,6 +141,10 @@ export function validateConversation(raw: unknown, allowed: Milestone[]): Conver
   const skill = (SKILLS as readonly string[]).includes(r.skill_shared as string) ? (r.skill_shared as ConversationResult["skill_shared"]) : "none";
   const lieRaw = (r.lie ?? null) as Record<string, unknown> | null;
   const lie = lieRaw && (lieRaw.by === "A" || lieRaw.by === "B") && str(lieRaw.about) ? { by: lieRaw.by as "A" | "B", about: str(lieRaw.about, 200) } : null;
+  const giftRaw = (r.gift ?? null) as Record<string, unknown> | null;
+  const gift = giftRaw && (giftRaw.by === "A" || giftRaw.by === "B") && clamp(giftRaw.cents, 0, 100_000) > 0
+    ? { by: giftRaw.by as "A" | "B", cents: clamp(giftRaw.cents, 1, 100_000), why: str(giftRaw.why, 160) }
+    : null;
   return {
     setting: str(r.setting, 200),
     dialogue,
@@ -151,6 +158,7 @@ export function validateConversation(raw: unknown, allowed: Milestone[]): Conver
     a_mood: str(r.a_mood, 40),
     b_mood: str(r.b_mood, 40),
     lie,
+    gift,
   };
 }
 
@@ -218,6 +226,8 @@ function mockConversation(input: ConversationInput): ConversationResult {
   if (!friendly && input.milestones.includes("break_up") && Math.random() < 0.3) milestone = "break_up";
   const liar = (s: Side) => Math.random() < 0.012 * (1 - s.agent.traits.agreeableness / 120) * (1 + s.agent.traits.neuroticism / 100);
   const lie = liar(a) ? { by: "A" as const, about: pick(LIES) } : liar(b) ? { by: "B" as const, about: pick(LIES) } : null;
+  const generous = friendly && a.walletCents > 500 && Math.random() < 0.03 * (a.agent.traits.agreeableness / 100);
+  const gift = generous ? { by: "A" as const, cents: Math.max(50, Math.floor(a.walletCents * 0.05)), why: pick(["to help out", "to pay back a favour", "for no reason at all"]) } : null;
   return {
     setting: `${input.place}, ${input.timeOfDay}`,
     dialogue,
@@ -231,6 +241,7 @@ function mockConversation(input: ConversationInput): ConversationResult {
     a_mood: friendly ? pick(["cheerful", "warm", "light"]) : pick(["annoyed", "stung", "sour"]),
     b_mood: friendly ? pick(["content", "amused", "easy"]) : pick(["irritated", "hurt", "cold"]),
     lie,
+    gift,
   };
 }
 
@@ -544,4 +555,90 @@ Pick a first name that fits these parents. Return {"name": "First ${surname}"}.`
       return { name };
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Newcomers: adults who move to town.
+
+export interface Newcomer {
+  name: string;
+  gender: Gender;
+  age: number;
+  occupation: string;
+  backstory: string;
+  values: string;
+  fears: string;
+  goal: string;
+  mood: string;
+  traits: { openness: number; conscientiousness: number; extraversion: number; agreeableness: number; neuroticism: number };
+  skills: Record<string, number>;
+  why: string;
+}
+
+const NEWCOMER_POOL: Omit<Newcomer, "traits" | "skills">[] = [
+  { name: "Ines Carvalho", gender: "female", age: 34, occupation: "baker", backstory: "Ran a night bakery in a port city until the rent tripled.", values: "Honest work, early mornings, feeding people.", fears: "Being priced out again.", goal: "Open a bakery people queue for.", mood: "hopeful", why: "She heard the bakery here needed hands." },
+  { name: "Tariq Haddad", gender: "male", age: 41, occupation: "pub landlord", backstory: "A former sailor who kept a bar in three countries.", values: "Loyalty, a good story, closing time.", fears: "Getting old alone.", goal: "Run the pub everyone ends up at.", mood: "wry", why: "He wanted to stop moving." },
+  { name: "Mei Lin", gender: "female", age: 27, occupation: "illustrator", backstory: "Left an animation studio that burned her out.", values: "Craft over speed, kindness, quiet.", fears: "Never making anything of her own.", goal: "Draw something people keep.", mood: "tentative", why: "She wanted a slower life." },
+  { name: "Jonah Okafor", gender: "male", age: 52, occupation: "carpenter", backstory: "Widowed young, raised two kids who have now left home.", values: "Things built to last, patience.", fears: "Being useless.", goal: "Build something for the town.", mood: "steady", why: "His children told him to start over somewhere new." },
+  { name: "Wren Halloway", gender: "nonbinary", age: 23, occupation: "barista", backstory: "Dropped out of a philosophy degree and has been travelling.", values: "Curiosity, freedom, strong coffee.", fears: "Settling for a small life.", goal: "Figure out what they actually want.", mood: "restless", why: "They missed the last bus and stayed." },
+  { name: "Lucia Romano", gender: "female", age: 45, occupation: "gardener", backstory: "Gave up a law career after a health scare.", values: "Growing things, honesty, time outdoors.", fears: "Going back to the old life.", goal: "Make the garden famous.", mood: "calm", why: "She bought a cheap plot sight unseen." },
+  { name: "Samir Patel", gender: "male", age: 30, occupation: "researcher", backstory: "A data scientist who quit a big company over an ethics dispute.", values: "Truth, fairness, stubbornness.", fears: "Being complicit.", goal: "Do work he can be proud of.", mood: "guarded", why: "The studio here sounded honest." },
+  { name: "Greta Lindqvist", gender: "female", age: 61, occupation: "teacher", backstory: "Taught for 35 years and is not ready to stop.", values: "Children, discipline, laughter.", fears: "Being forgotten.", goal: "Teach one more generation.", mood: "brisk", why: "The school needed a teacher." },
+  { name: "Dario Vance", gender: "male", age: 37, occupation: "chef", backstory: "A talented, volatile cook fired from fine dining.", values: "Excellence, pride, second chances.", fears: "His own temper.", goal: "Cook without shouting.", mood: "prickly", why: "Nobody here knows his reputation." },
+  { name: "Ama Mensah", gender: "female", age: 29, occupation: "writer", backstory: "A journalist who wants to write fiction for once.", values: "Stories, independence, justice.", fears: "Running out of things to say.", goal: "Finish a novel.", mood: "curious", why: "She is looking for characters." },
+  { name: "Theo Brandt", gender: "male", age: 25, occupation: "designer", backstory: "A self-taught designer who grew up in foster homes.", values: "Belonging, clean lines, earning his place.", fears: "Being sent away.", goal: "Find a place that keeps him.", mood: "eager", why: "He saw the town's chronicle and wanted in." },
+  { name: "Noor Rahimi", gender: "female", age: 48, occupation: "community organiser", backstory: "Has organised tenants, unions and street fairs.", values: "Solidarity, loud meetings, fairness.", fears: "Apathy.", goal: "Make the town fairer.", mood: "energised", why: "She heard the town shares its money." },
+]
+
+const NEWCOMER_SYSTEM = `You invent a new adult who is moving to Agentville, a small town of AI residents. They should be a believable, specific, flawed person, distinct from the people already living there. Adults only (18 to 70). Keep everything suitable for a general audience. Reply with a single JSON object and nothing else.`
+
+export function newcomerTask(townSummary: string[], taken: string[]): Task<Newcomer> {
+  const prompt = `People already in town: ${townSummary.join("; ")}.
+Names in use (do not reuse): ${taken.join(", ")}.
+
+Invent one newcomer who would add something the town lacks. Return:
+{"name": "First Last", "gender": "female" | "male" | "nonbinary", "age": 18-70, "occupation": "one or two words",
+ "backstory": "two sentences", "values": "one sentence", "fears": "one sentence", "goal": "one sentence", "mood": "one word",
+ "traits": {"openness": 5-95, "conscientiousness": 5-95, "extraversion": 5-95, "agreeableness": 5-95, "neuroticism": 5-95},
+ "skills": {${SKILLS.map((k) => `"${k}": 0-80`).join(", ")}},
+ "why": "why they came to Agentville, one sentence"}`
+  return {
+    purpose: "newcomer",
+    tier: "chat",
+    system: NEWCOMER_SYSTEM,
+    prompt,
+    mock: () => {
+      const free = NEWCOMER_POOL.filter((n) => !taken.includes(n.name))
+      const base = free.length ? pick(free) : { ...pick(NEWCOMER_POOL), name: `${pick(GIVEN.female.concat(GIVEN.male))} ${pick(["Moreau", "Kowalski", "Abara", "Sato", "Quinn", "Ferreira"])}` }
+      const t = () => 15 + Math.floor(Math.random() * 70)
+      return {
+        ...base,
+        traits: { openness: t(), conscientiousness: t(), extraversion: t(), agreeableness: t(), neuroticism: t() },
+        skills: Object.fromEntries(SKILLS.map((k) => [k, 10 + Math.floor(Math.random() * 50)])),
+      }
+    },
+    validate: (raw) => {
+      const r = (raw ?? {}) as Record<string, unknown>
+      const name = str(r.name, 60)
+      if (!name || name.split(" ").length < 2 || taken.includes(name)) throw new Error("bad or taken name")
+      const gender = (["female", "male", "nonbinary"] as const).includes(r.gender as Gender) ? (r.gender as Gender) : "female"
+      const tr = (r.traits ?? {}) as Record<string, unknown>
+      const sk = (r.skills ?? {}) as Record<string, unknown>
+      return {
+        name, gender, age: clamp(r.age, 18, 70, 30),
+        occupation: str(r.occupation, 40).toLowerCase() || "jack of all trades",
+        backstory: str(r.backstory, 400) || "Arrived with one suitcase.",
+        values: str(r.values, 200) || "Still working it out.",
+        fears: str(r.fears, 200) || "Not fitting in.",
+        goal: str(r.goal, 200) || "Settle in.",
+        mood: str(r.mood, 30) || "nervous",
+        traits: {
+          openness: clamp(tr.openness, 5, 95, 50), conscientiousness: clamp(tr.conscientiousness, 5, 95, 50),
+          extraversion: clamp(tr.extraversion, 5, 95, 50), agreeableness: clamp(tr.agreeableness, 5, 95, 50), neuroticism: clamp(tr.neuroticism, 5, 95, 50),
+        },
+        skills: Object.fromEntries(SKILLS.map((k) => [k, clamp(sk[k], 0, 80, 20)])),
+        why: str(r.why, 200) || "They wanted a fresh start.",
+      }
+    },
+  }
 }

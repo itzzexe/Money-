@@ -115,6 +115,8 @@ export const DEFAULT_SETTINGS: Settings = {
   apiDeepModel: "claude-opus-5-5",
   studioEnabled: true,
   studioMaxActive: 1,
+  immigration: true,
+  maxPopulation: 60,
 };
 
 type Row = Record<string, unknown>;
@@ -174,8 +176,19 @@ export class Store {
     if (settings) this.setMeta("settings", settings);
   }
 
+  private txDepth = 0;
+  /** Runs `fn` in a transaction. Nested calls join the outer one. */
   tx<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      this.txDepth++;
+      try {
+        return fn();
+      } finally {
+        this.txDepth--;
+      }
+    }
     this.db.exec("BEGIN");
+    this.txDepth = 1;
     try {
       const out = fn();
       this.db.exec("COMMIT");
@@ -183,6 +196,8 @@ export class Store {
     } catch (e) {
       this.db.exec("ROLLBACK");
       throw e;
+    } finally {
+      this.txDepth = 0;
     }
   }
 

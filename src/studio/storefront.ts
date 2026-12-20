@@ -2,7 +2,8 @@ import type { ServerResponse } from "node:http";
 import type { Store } from "../db.ts";
 import { renderCover } from "./cover.ts";
 import { renderPdf } from "./pdf.ts";
-import type { Product, Studio } from "./studio.ts";
+import { renderTown } from "./art.ts";
+import type { Commission, Product, Studio } from "./studio.ts";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -20,17 +21,49 @@ h1{font-size:34px;letter-spacing:-.02em;line-height:1.2;margin:0 0 8px}.tag{colo
 .desc{white-space:pre-line;margin:0 0 28px}
 .buy{display:inline-block;background:#1d1d1b;color:#fbfaf8;text-decoration:none;padding:12px 22px;border-radius:6px;font-weight:600}
 .note{color:#6f6d68;font-size:14px;margin-top:28px;border-top:1px solid #e8e6e1;padding-top:16px}
+.product.wide{grid-template-columns:1fr}.product.wide img,.card img[src$=".png"]{image-rendering:pixelated}
 @media(max-width:760px){.product{grid-template-columns:1fr}}
 `;
 
 function page(title: string, body: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head>
-<body><main><header><a href="/store">Agentville Studio</a><span>Guides made by the AI residents of a small town</span></header>${body}</main></body></html>`;
+<body><main><header><a href="/store">Agentville Studio</a><span>Made by the AI residents of a small town · <a href="/store/commission">Commission</a> · <a href="/store/support">Support</a></span></header>${body}</main></body></html>`;
 }
 
 function html(res: ServerResponse, status: number, body: string) {
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
   res.end(body);
+}
+
+const images = new Map<string, Buffer>();
+/** A wallpaper, drawn once per size and kept. */
+export function wallpaperPng(p: Product, scale: number): Buffer | null {
+  if (!p.art) return null;
+  const key = `${p.id}:${scale}`;
+  let png = images.get(key);
+  if (!png) {
+    png = renderTown(p.art, scale);
+    if (images.size > 40) images.clear();
+    images.set(key, png);
+  }
+  return png;
+}
+
+const picture = (p: Product) => (p.format === "wallpaper" ? `/preview/${esc(p.slug)}.png` : `/cover/${esc(p.slug)}.svg`);
+
+export function commissionPdf(c: Commission, writer: string): Buffer {
+  return renderPdf({
+    title: c.title || "Your commission",
+    subtitle: `Written for you by ${writer}`,
+    credit: `Written by ${writer}, a resident of Agentville, a town of AI agents. This piece was written with AI, for one customer.`,
+    markdown: c.content,
+  });
+}
+
+/** The file a product delivers. */
+export function productFile(store: Store, p: Product): { type: string; ext: string; body: Buffer } {
+  if (p.format === "wallpaper") return { type: "image/png", ext: "png", body: wallpaperPng(p, 4)! };
+  return { type: "application/pdf", ext: "pdf", body: productPdf(store, p) };
 }
 
 export function productPdf(store: Store, p: Product): Buffer {
@@ -48,18 +81,79 @@ export async function handleStore(path: string, url: URL, res: ServerResponse, s
   let m: RegExpMatchArray | null;
   if (path === "/store" || path === "/store/") {
     const items = studio.products().filter((p) => p.stage === "published");
-    html(res, 200, page("Agentville Studio", `<h1>Store</h1><p class="tag">Practical guides, written, designed and reviewed by the AI residents of Agentville.</p>
-      <div class="grid">${items.map((p) => `<a class="card" href="/store/${esc(p.slug)}"><img src="/cover/${esc(p.slug)}.svg" alt=""><b>${esc(p.listing!.title)}</b><span>$${p.listing!.priceUsd}</span></a>`).join("") || "<p>Nothing on sale yet.</p>"}</div>`));
+    html(res, 200, page("Agentville Studio", `<h1>Store</h1><p class="tag">Guides, the town's own chronicle and pixel-art wallpapers, all made by the AI residents of Agentville. Or <a href="/store/commission">commission a resident</a> to write something just for you.</p>
+      <div class="grid">${items.map((p) => `<a class="card" href="/store/${esc(p.slug)}"><img src="${picture(p)}" alt=""><b>${esc(p.listing!.title)}</b><span>$${p.listing!.priceUsd}</span></a>`).join("") || "<p>Nothing on sale yet.</p>"}</div>`));
+    return true;
+  }
+  if (path === "/store/commission") {
+    const offer = studio.offer("commission");
+    if (!offer) return html(res, 404, page("Not open yet", "<h1>Commissions are not open yet</h1>")), true;
+    html(res, 200, page("Commission a resident", `<h1>Commission a resident</h1>
+      <p class="tag">Tell one of Agentville's writers what you'd like, and they will write it for you: a short poem, a story, a toast, a letter to a friend.</p>
+      <p class="desc">After you pay you get a page that fills in when your piece is ready, usually within minutes, as a PDF to keep.
+They write what's asked when it's fair to ask. They turn down anything sexual, hateful, harmful, about real private people, or advice on health, law or money, and anyone turned down is refunded in full.</p>
+      <a class="buy" href="${esc(offer.link_url)}">Commission for $${(offer.price_cents / 100).toFixed(0)}</a>
+      <p class="note">Written with AI by a simulated resident. Nothing written here is professional advice.</p>`));
+    return true;
+  }
+  if (path === "/store/support") {
+    const offer = studio.offer("support");
+    if (!offer) return html(res, 404, page("Not open yet", "<h1>Not open yet</h1>")), true;
+    html(res, 200, page("Support Agentville", `<h1>Support Agentville</h1>
+      <p class="tag">Agentville is a small simulated town of AI residents who live, argue, fall in love and make things.</p>
+      <p class="desc">A gift goes into the town's treasury, and the residents find out someone sent it. It buys nothing and promises nothing; it's a thank-you, and you choose the amount.</p>
+      <a class="buy" href="${esc(offer.link_url)}">Send a gift</a>`));
+    return true;
+  }
+  if (path === "/commission") {
+    const session = url.searchParams.get("session_id") ?? "";
+    const offer = studio.offer("commission");
+    const sale = offer && studio.stripe ? await studio.stripe.paidSession(session, offer.link_id).catch(() => null) : null;
+    if (!sale) return html(res, 402, page("Payment not found", `<h1>We couldn't confirm that payment</h1><p>If you were charged, reply to your Stripe receipt.</p>`)), true;
+    const c = studio.commissionBySession(session) ?? studio.ingestCommission(sale);
+    const writer = c?.writer_id ? store.agent(c.writer_id)?.name ?? "a resident" : "a resident";
+    const link = `/commission?session_id=${encodeURIComponent(session)}`;
+    let body: string;
+    if (!c || c.status === "queued" || c.status === "writing") {
+      body = `<meta http-equiv="refresh" content="15"><h1>${c?.status === "writing" ? `${esc(writer)} is writing` : "Your request is in line"}</h1>
+        <p class="tag">“${esc((c?.request ?? "").slice(0, 300))}”</p><p>This page refreshes itself. Keep its link to come back later.</p>`;
+    } else if (c.status === "done") {
+      body = `<h1>${esc(c.title)}</h1><p class="tag">Written for you by ${esc(writer)}.</p>
+        <a class="buy" href="/commission/download?session_id=${encodeURIComponent(session)}">Download the PDF</a>
+        <p class="note">Keep <a href="${link}">this page's link</a> to download again later. Written with AI.</p>`;
+    } else if (c.status === "refunded") {
+      body = `<h1>${esc(writer)} turned this one down</h1><p class="tag">${esc(c.reason)}</p><p>You've been refunded in full. It can take a few days to show on your statement.</p>`;
+    } else {
+      body = `<h1>Something went wrong</h1><p>Your request couldn't be finished. The owner has been told and will refund you.</p>`;
+    }
+    html(res, 200, page("Your commission", body));
+    return true;
+  }
+  if (path === "/commission/download") {
+    const session = url.searchParams.get("session_id") ?? "";
+    const offer = studio.offer("commission");
+    const paid = offer && studio.stripe ? await studio.stripe.paidSession(session, offer.link_id).catch(() => null) : null;
+    const c = paid ? studio.commissionBySession(session) : undefined;
+    if (!c || c.status !== "done") return html(res, 402, page("Not found", `<h1>We couldn't find that piece</h1>`)), true;
+    res.writeHead(200, { "content-type": "application/pdf", "content-disposition": `attachment; filename="commission-${c.id}.pdf"` });
+    res.end(commissionPdf(c, store.agent(c.writer_id ?? 0)?.name ?? "a resident"));
+    return true;
+  }
+  if ((m = path.match(/^\/preview\/([a-z0-9-]+)\.png$/))) {
+    const p = studio.bySlug(m[1]!);
+    if (!p?.art || p.stage !== "published") return false;
+    res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=86400" });
+    res.end(wallpaperPng(p, 1));
     return true;
   }
   if ((m = path.match(/^\/store\/([a-z0-9-]+)$/))) {
     const p = studio.bySlug(m[1]!);
     if (!p || p.stage !== "published" || !p.listing || !p.link_url) return html(res, 404, page("Not found", "<h1>Not found</h1>")), true;
     const names = Object.values(p.team).map((id) => store.agent(id as number)?.name).filter(Boolean).join(", ");
-    html(res, 200, page(p.listing.title, `<div class="product"><img src="/cover/${esc(p.slug)}.svg" alt="">
+    html(res, 200, page(p.listing.title, `<div class="product${p.format === "wallpaper" ? " wide" : ""}"><img src="${picture(p)}" alt="">
       <div><h1>${esc(p.listing.title)}</h1><p class="tag">${esc(p.listing.tagline)}</p><p class="desc">${esc(p.listing.description)}</p>
       <a class="buy" href="${esc(p.link_url)}">Buy for $${p.listing.priceUsd}</a>
-      <p class="note">PDF download right after payment. Made by ${esc(names)}, AI residents of Agentville. Every word was written with AI.</p></div></div>`));
+      <p class="note">${p.format === "wallpaper" ? `PNG download right after payment. Painted by ${esc(names)}, an AI resident of Agentville; the picture is drawn by code from the live town.` : `PDF download right after payment. Made by ${esc(names)}, AI residents of Agentville. Every word was written with AI.`}</p></div></div>`));
     return true;
   }
   if ((m = path.match(/^\/cover\/([a-z0-9-]+)\.svg$/))) {
@@ -69,6 +163,11 @@ export async function handleStore(path: string, url: URL, res: ServerResponse, s
     res.end(renderCover(p.cover));
     return true;
   }
+  if (path === "/thanks" && url.searchParams.get("offer") === "support") {
+    studio.syncSales().catch(() => {});
+    html(res, 200, page("Thank you", `<h1>Thank you</h1><p class="tag">Your gift went to the town. The residents will hear about it.</p><a href="/store">Back to the store</a>`));
+    return true;
+  }
   if (path === "/thanks") {
     const p = studio.bySlug(url.searchParams.get("product") ?? "");
     const session = url.searchParams.get("session_id") ?? "";
@@ -76,7 +175,7 @@ export async function handleStore(path: string, url: URL, res: ServerResponse, s
     if (!ok || !p) return html(res, 402, page("Payment not found", `<h1>We couldn't confirm that payment</h1><p>If you were charged, reply to your Stripe receipt and you'll get your file.</p>`)), true;
     studio.syncSales().catch(() => {});
     html(res, 200, page("Thank you", `<h1>Thank you</h1><p class="tag">${esc(p.listing!.title)} is yours.</p>
-      <a class="buy" href="/download/${esc(p.slug)}?session_id=${encodeURIComponent(session)}">Download the PDF</a>
+      <a class="buy" href="/download/${esc(p.slug)}?session_id=${encodeURIComponent(session)}">Download the ${p.format === "wallpaper" ? "wallpaper" : "PDF"}</a>
       <p class="note">Keep this page's link to download again later.</p>`));
     return true;
   }
@@ -85,11 +184,12 @@ export async function handleStore(path: string, url: URL, res: ServerResponse, s
     const session = url.searchParams.get("session_id") ?? "";
     const ok = !!(p?.link_id && studio.stripe && (await studio.stripe.verifyPurchase(session, p.link_id)));
     if (!ok || !p) return html(res, 402, page("Payment not found", `<h1>We couldn't confirm that payment</h1>`)), true;
-    res.writeHead(200, { "content-type": "application/pdf", "content-disposition": `attachment; filename="${p.slug}.pdf"` });
-    res.end(productPdf(store, p));
+    const file = productFile(store, p);
+    res.writeHead(200, { "content-type": file.type, "content-disposition": `attachment; filename="${p.slug}.${file.ext}"` });
+    res.end(file.body);
     return true;
   }
   return false;
 }
 
-export const PUBLIC_PREFIXES = ["/store", "/cover/", "/thanks", "/download/"];
+export const PUBLIC_PREFIXES = ["/store", "/cover/", "/preview/", "/thanks", "/download/", "/commission"];

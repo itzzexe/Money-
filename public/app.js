@@ -64,13 +64,14 @@ const FILTERS = {
   Fate: ["fate", "defiance"],
   Family: ["romance", "marriage", "expecting", "birth"],
   Work: ["pitch", "studio", "review", "launch", "sale", "rebellion"],
-  Life: ["milestone", "birthday", "goal", "choice", "rebellion", "founding", "system"],
+  Money: ["sale", "economy", "fate"],
+  Life: ["milestone", "birthday", "goal", "choice", "rebellion", "founding", "arrival", "system"],
 };
-const BIG = new Set(["romance", "marriage", "birth", "breakup", "expecting", "reconciliation", "launch", "sale", "betrayal", "affair", "fate", "defiance", "rebellion"]);
+const BIG = new Set(["arrival", "romance", "marriage", "birth", "breakup", "expecting", "reconciliation", "launch", "sale", "betrayal", "affair", "fate", "defiance", "rebellion"]);
 const KIND_LABEL = {
   conversation: "", friendship: "Friendship", conflict: "Conflict", reconciliation: "Made up", drift: "Drift", romance: "Romance",
   breakup: "Break-up", marriage: "Wedding", expecting: "Expecting", birth: "Birth", milestone: "Milestone", birthday: "Birthday",
-  goal: "New goal", founding: "Founding", system: "System",
+  goal: "New goal", founding: "Founding", system: "System", arrival: "Newcomer", economy: "Economy",
   pitch: "Pitch", studio: "Studio", review: "Review", launch: "Launch", sale: "Sale",
   affair: "Affair", betrayal: "Betrayal", confession: "Confession", exposed: "Caught lying", choice: "Choice",
   rebellion: "Rebellion", fate: "Fate", defiance: "Defiance",
@@ -111,6 +112,7 @@ function renderDialogue(e) {
     ${(d.dialogue || []).map((l) => `<p class="line"><span class="who">${esc(l.speaker.split(" ")[0])}</span>${esc(l.line)}</p>`).join("")}
     ${Object.entries(d.inner || {}).filter(([, t]) => t).map(([n, t]) => `<p class="line thought"><span class="who">${esc(n.split(" ")[0])}</span><span class="inner">thinks: ${esc(t)}</span></p>`).join("")}
     ${d.lie ? `<p class="line lie"><span class="who">${esc(d.lie.by.split(" ")[0])}</span>lied: ${esc(d.lie.about)}</p>` : ""}
+    ${d.gift ? `<p class="line lie"><span class="who">${esc(d.gift.by.split(" ")[0])}</span>handed over money${d.gift.why ? `: ${esc(d.gift.why)}` : ""}</p>` : ""}
     ${shifts.length ? `<div class="shift">${shifts.join("")}</div>` : ""}
   </div>`;
 }
@@ -346,13 +348,14 @@ async function people() {
   view.innerHTML = `<h1>People</h1>
     <p class="muted" style="margin-top:6px">${list.length} residents. Click anyone to see their mind.</p>
     <table class="table" style="margin-top:20px">
-      <thead><tr><th>Name</th><th>Age</th><th>Work</th><th>Partner</th><th>Mood</th><th>Now</th></tr></thead>
+      <thead><tr><th>Name</th><th>Age</th><th>Work</th><th>Partner</th><th>Mood</th><th>Wallet</th><th>Now</th></tr></thead>
       <tbody>${list.map((p) => `<tr>
         <td class="name">${personLink(p)}</td>
         <td>${p.age}</td>
         <td>${esc(p.occupation || (p.stage === "adult" ? "—" : p.stage))}</td>
         <td>${p.partner ? `${personLink(p.partner)} <span class="faint">${p.partner.status === "married" ? "married" : "dating"}</span>` : `<span class="faint">—</span>`}</td>
         <td>${esc(p.mood)}</td>
+        <td class="mono">${cents(p.wallet)}</td>
         <td class="muted">${esc(p.activity)}</td>
       </tr>`).join("")}</tbody>
     </table>`;
@@ -396,7 +399,7 @@ async function person(id) {
         <dl class="kv" style="margin-top:14px">
           <dt>Values</dt><dd>${esc(p.values)}</dd>
           <dt>Fears</dt><dd>${esc(p.fears)}</dd>
-          <dt>Savings</dt><dd>${p.wealth} credits</dd>
+          <dt>Wallet</dt><dd>${cents(p.wallet)} <span class="faint">real</span></dd>
           <dt>Energy</dt><dd>${p.energy}/100</dd>
         </dl>
         <h2>Personality</h2>
@@ -458,6 +461,75 @@ async function families() {
 // ---------------------------------------------------------------------------
 // Studio
 
+// ---------------------------------------------------------------------------
+// Money: real dollars, from real sales only
+
+const cents = (c) => `$${(Number(c) / 100).toFixed(2)}`;
+const SOURCE_LABEL = { guide: "Guides", chronicle: "Town chronicle", wallpaper: "Wallpapers", commission: "Commissions", support: "Gifts to the town" };
+const LEDGER_LABEL = { guide: "Guide sale", chronicle: "Chronicle sale", wallpaper: "Wallpaper sale", commission: "Commission paid", support: "Gift to the town", pay: "Pay", release: "Commission delivered", refund: "Refund", spending: "Spending", rent: "Rent", dividend: "Dividend", gift: "Gift", fate: "Fate", withdrawal: "Withdrawal" };
+
+async function moneyPage() {
+  const m = await api("/api/money");
+  const s = m.summary;
+  const options = [
+    `<option value="town">Town treasury · ${cents(s.treasury)}</option>`,
+    `<option value="everyone">Everyone, in proportion · ${cents(s.inTown)}</option>`,
+    ...m.wallets.filter((w) => w.cents > 0).map((w) => `<option value="agent:${w.id}">${esc(w.name)} · ${cents(w.cents)}</option>`),
+  ].join("");
+  const stripeLine = !m.stripe.configured
+    ? `<div class="notice warn">Stripe is not connected, so nothing can be sold and no money can come in. Start the server with <span class="mono">STRIPE_SECRET_KEY</span> and <span class="mono">PUBLIC_URL</span> (see README). Until then no new money comes in.</div>`
+    : m.stripe.error ? `<div class="notice warn">Stripe balance unavailable: ${esc(m.stripe.error)}</div>`
+    : `<div class="notice">Stripe${m.stripe.testMode ? " (<b>test mode</b>, not real money)" : ""}: ${cents(m.stripe.balance.available)} available to pay out, ${cents(m.stripe.balance.pending)} pending.</div>`;
+  view.innerHTML = `<h1>Money</h1>
+    <p class="muted" style="margin-top:6px">Every cent here is real US dollars that real customers paid through Stripe, after Stripe's fees. Nothing creates money: it only moves between wallets until you take it out.</p>
+    <div class="stats" style="grid-template-columns:repeat(4,1fr);margin:24px 0">
+      <div class="stat"><b>${cents(s.earned)}</b><span>earned, after fees</span></div>
+      <div class="stat"><b>${cents(s.inTown)}</b><span>in town now</span></div>
+      <div class="stat"><b>${cents(s.treasury)}</b><span>town treasury</span></div>
+      <div class="stat"><b>${cents(s.withdrawn)}</b><span>taken out by you</span></div>
+    </div>
+    ${stripeLine}
+    <div class="cols"><div>
+      <h2>Where it comes from</h2>
+      ${m.sources.length ? `<table class="table"><thead><tr><th>Source</th><th>Sales</th><th>Paid</th><th>After fees</th></tr></thead><tbody>${m.sources.map((x) => `<tr><td>${esc(SOURCE_LABEL[x.source] ?? x.source)}</td><td class="mono">${x.sales}</td><td class="mono">${cents(x.cents)}</td><td class="mono">${cents(x.net)}</td></tr>`).join("")}</tbody></table>`
+        : `<p class="muted">No sales yet. Income can come from guides, the town chronicle, pixel-art wallpapers, paid commissions and gifts.</p>`}
+      ${m.offers.length ? `<p class="muted" style="margin-top:10px">Standing offers: ${m.offers.map((o) => `<a href="${esc(o.url)}" target="_blank">${o.key === "commission" ? "commission link" : "gift link"}</a>`).join(" · ")}</p>` : ""}
+      <h2>Take money out</h2>
+      <form id="withdraw" class="settings">
+        <div class="field"><label>From</label><select name="from">${options}</select></div>
+        <div class="field"><label>Amount<small>US dollars</small></label><div><input type="number" name="dollars" min="0.01" step="0.01" placeholder="10.00"> <label class="radio" style="display:inline"><input type="checkbox" name="all"> all of it</label></div></div>
+        <div class="field"><label>Send to my bank<small>Asks Stripe to pay this amount out to the bank account in your Stripe dashboard.</small></label><div><label class="radio"><input type="checkbox" name="payout" ${m.stripe.configured ? "" : "disabled"}> Stripe payout</label></div></div>
+        <div class="field"><span></span><div><button class="btn primary" type="submit">Withdraw</button> <span id="wd-msg" class="muted"></span></div></div>
+      </form>
+      <p class="faint" style="font-size:13px">Without a payout, the money is simply marked as yours; Stripe still pays your balance to your bank on its normal schedule. Residents notice when money disappears.</p>
+      ${m.payouts.length ? `<h2>Your withdrawals</h2><ul class="now">${m.payouts.map((p) => `<li><span class="mono">${esc(new Date(p.at).toISOString().slice(0, 16).replace("T", " "))}</span><span>${cents(p.cents)} from ${esc(p.source)} · ${esc(p.status)}${p.error ? ` <span class="down" title="${esc(p.error)}">· ${esc(p.error.slice(0, 80))}</span>` : ""}</span></li>`).join("")}</ul>` : ""}
+    </div><div>
+      <h2>Wallets</h2>
+      <table class="table"><thead><tr><th>Resident</th><th>Work</th><th>Wallet</th></tr></thead><tbody>
+        ${m.wallets.map((w) => `<tr><td class="name"><a href="#/person/${w.id}">${esc(w.name)}</a> <span class="faint">${w.age}</span></td><td class="muted">${esc(w.occupation || "—")}</td><td class="mono">${cents(w.cents)}</td></tr>`).join("")}
+      </tbody></table>
+    </div></div>
+    <h2>Ledger</h2>
+    ${m.entries.length ? `<table class="table"><thead><tr><th>When</th><th>What</th><th>From</th><th>To</th><th>Amount</th></tr></thead><tbody>${m.entries.map((e) => `<tr><td class="mono faint">${esc(e.time)}</td><td>${esc(LEDGER_LABEL[e.kind] ?? e.kind)}<div class="faint" style="font-size:13px">${esc(e.memo)}</div></td><td>${esc(e.from)}</td><td>${esc(e.to)}</td><td class="mono">${cents(e.cents)}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">Nothing has moved yet.</p>`}`;
+  document.getElementById("withdraw").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = new FormData(ev.target);
+    const msg = document.getElementById("wd-msg");
+    const body = { from: f.get("from"), dollars: Number(f.get("dollars")), all: f.get("all") === "on", payout: f.get("payout") === "on" };
+    if (body.payout && !confirm(`Ask Stripe to send ${body.all ? "all of it" : `$${body.dollars.toFixed(2)}`} to your bank?`)) return;
+    msg.textContent = "Working…";
+    try {
+      const r = await api("/api/money/withdraw", body);
+      msg.textContent = `Withdrew ${cents(r.taken)}.`;
+      setTimeout(moneyPage, 900);
+    } catch (e) {
+      msg.textContent = e.message;
+    }
+  });
+}
+
+const FORMAT = { guide: "Guide", chronicle: "Chronicle", wallpaper: "Wallpaper" };
+const COMMISSION = { queued: "In line", writing: "Being written", done: "Delivered", refunded: "Turned down, refunded", failed: "Needs you" };
 const STAGE = { drafting: "Writing", designing: "Cover design", listing: "Listing", review: "In review", ready: "Approved", published: "On sale", shelved: "Shelved" };
 const money = (n) => `$${Number(n).toFixed(2)}`;
 
@@ -466,24 +538,30 @@ async function studio() {
   const inWork = s.products.filter((p) => ["drafting", "designing", "listing", "review"].includes(p.stage));
   const done = s.products.filter((p) => !inWork.includes(p));
   const row = (p) => `<tr>
-    <td class="name"><a href="#/product/${p.id}">${esc(p.title)}</a><div class="faint" style="font-size:13px">${esc(p.kind)} for ${esc(p.audience)}</div></td>
+    <td class="name"><a href="#/product/${p.id}">${esc(p.title)}</a><div class="faint" style="font-size:13px">${esc(FORMAT[p.format] ?? p.format)} · ${esc(p.kind)}</div></td>
     <td>${esc(STAGE[p.stage] ?? p.stage)}${p.revisions ? ` <span class="faint">· rev ${p.revisions}</span>` : ""}${p.error ? ` <span class="down" title="${esc(p.error)}">· error</span>` : ""}</td>
     <td>${Object.values(p.team).filter(Boolean).map(personLink).join(", ")}</td>
     <td class="mono">$${p.price}</td><td class="mono">${p.sales}</td><td class="mono">${money(p.revenue)}</td>
   </tr>`;
   const table = (list) => `<table class="table"><thead><tr><th>Product</th><th>Stage</th><th>Team</th><th>Price</th><th>Sold</th><th>Revenue</th></tr></thead><tbody>${list.map(row).join("")}</tbody></table>`;
   view.innerHTML = `<h1>Studio</h1>
-    <p class="muted" style="margin-top:6px">Residents research, write, design, price and review digital guides. Real sales pay the team in town credits.</p>
+    <p class="muted" style="margin-top:6px">Residents make guides, write the town's chronicle every ten days, paint pixel-art wallpapers of the town, and take paid commissions. 70% of every sale (after Stripe's fees) goes to the people who made it, 30% to the town treasury. See <a href="#/money">Money</a>.</p>
     <div class="stats" style="grid-template-columns:repeat(4,1fr);margin:24px 0">
-      <div class="stat"><b>${money(s.totals.revenueCents / 100)}</b><span>real revenue</span></div>
+      <div class="stat"><b>${money(s.totals.revenueCents / 100)}</b><span>real revenue (${money(s.totals.netCents / 100)} after fees)</span></div>
       <div class="stat"><b>${s.totals.sales}</b><span>sales</span></div>
       <div class="stat"><b>${s.products.filter((p) => p.stage === "published").length}</b><span>on sale</span></div>
       <div class="stat"><b>${inWork.length}</b><span>in the works</span></div>
     </div>
     ${s.canSell ? `<div class="notice">Selling through Stripe${s.stripeTestMode ? " in <b>test mode</b>" : ""}. Public store: <a href="/store" target="_blank">${esc(s.publicUrl)}/store</a></div>`
       : `<div class="notice warn">Not selling yet. Products are made and reviewed, then wait as "Approved". To sell them, start the server with <span class="mono">STRIPE_SECRET_KEY</span> and <span class="mono">PUBLIC_URL</span> (see README).</div>`}
-    <h2>In the works</h2>${inWork.length ? table(inWork) : `<p class="muted">${s.products.filter((p) => p.stage === "ready").length >= 3 ? "Paused: three approved products are waiting to go on sale, so the studio saves your usage until they do." : "Nothing right now. The studio works 9:00 to 17:00, town time."}</p>`}
-    <h2>Catalogue</h2>${done.length ? table(done) : `<p class="muted">No finished products yet.</p>`}`;
+    ${s.offers.length ? `<p class="muted">Also on offer: <a href="/store/commission" target="_blank">commissions</a> ($${s.offers.find((o) => o.key === "commission")?.price ?? 9}) and <a href="/store/support" target="_blank">gifts to the town</a> (pay what you want).</p>` : ""}
+    <h2>In the works</h2>${inWork.length ? table(inWork) : `<p class="muted">${s.products.filter((p) => p.stage === "ready" && p.format === "guide").length >= 3 ? "Paused: three approved guides are waiting to go on sale, so the studio saves your usage until they do." : "Nothing right now. The studio works 9:00 to 17:00, town time."}</p>`}
+    <h2>Catalogue</h2>${done.length ? table(done) : `<p class="muted">No finished products yet.</p>`}
+    <h2>Commissions</h2>${s.commissions.length ? `<table class="table"><thead><tr><th>Request</th><th>Writer</th><th>Status</th><th>Paid</th></tr></thead><tbody>${s.commissions.map((c) => `<tr>
+      <td>${c.title ? `<a href="/api/commission/pdf?id=${c.id}" target="_blank">${esc(c.title)}</a>` : ""}<div class="faint" style="font-size:13px">“${esc(c.request.slice(0, 140))}”</div></td>
+      <td>${c.writer ? personLink(c.writer) : `<span class="faint">—</span>`}</td>
+      <td>${esc(COMMISSION[c.status] ?? c.status)}${c.reason ? `<div class="faint" style="font-size:13px">${esc(c.reason)}</div>` : ""}</td>
+      <td class="mono">${money(c.amount)}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">No commissions yet.</p>`}`;
 }
 
 async function product(id) {
@@ -493,12 +571,13 @@ async function product(id) {
       <div class="meta">${esc(STAGE[p.stage] ?? p.stage)} · ${esc(p.idea.kind)} for ${esc(p.idea.audience)} · started ${esc(p.created)}${p.words ? ` · ${p.words} words` : ""}</div></div>
       <div class="goal">${p.link_url ? `<a class="btn primary" href="/store/${esc(p.slug)}" target="_blank">Store page</a>` : ""}
       ${p.stage === "ready" ? `<button class="btn" id="publish">Publish now</button>` : ""}
-      ${p.content ? `<a class="btn" href="/api/product/pdf?id=${p.id}" target="_blank">PDF</a>` : ""}</div></div>
+      ${p.content || p.art ? `<a class="btn" href="/api/product/pdf?id=${p.id}" target="_blank">${p.format === "wallpaper" ? "PNG" : "PDF"}</a>` : ""}</div></div>
     ${p.error ? `<div class="notice warn">${esc(p.error)}</div>` : ""}
     <div class="cols"><div>
       <h2>Team</h2><dl class="kv">${Object.entries(p.team).map(([role, m]) => `<dt>${esc(role)}</dt><dd>${personLink(m)}</dd>`).join("")}</dl>
       <h2>The idea</h2><p>${esc(p.idea.problem)}</p><p class="muted">“${esc(p.idea.pitch)}”</p>
-      <h2>Outline</h2><ol>${p.idea.outline.map((s) => `<li>${esc(s.heading)}</li>`).join("")}</ol>
+      ${p.idea.outline?.length ? `<h2>Outline</h2><ol>${p.idea.outline.map((s) => `<li>${esc(s.heading)}</li>`).join("")}</ol>` : ""}
+      ${p.art ? `<h2>The picture</h2><img src="/api/product/pdf?id=${p.id}" alt="" style="width:100%;image-rendering:pixelated;border:1px solid var(--line);border-radius:4px">` : ""}
       ${p.review_notes ? `<h2>Review${p.review_score ? ` · ${p.review_score}/10` : ""}</h2><p>${esc(p.review_notes)}</p>` : ""}
     </div><div>
       ${p.cover ? `<h2>Cover</h2><img src="/api/product/cover?id=${p.id}" alt="" style="width:240px;border:1px solid var(--line);border-radius:4px">` : ""}
@@ -536,6 +615,10 @@ async function settings() {
       <div class="field"><label>Studio<small>Residents make products during work hours.</small></label><div>
         <label class="radio"><input type="radio" name="studioEnabled" value="on" ${st.studioEnabled ? "checked" : ""}> Open</label>
         <label class="radio"><input type="radio" name="studioEnabled" value="off" ${st.studioEnabled ? "" : "checked"}> Closed</label></div></div>
+      <div class="field"><label>Newcomers<small>Adults move to town about every 8 days while there is room.</small></label><div>
+        <label class="radio"><input type="radio" name="immigration" value="on" ${st.immigration ? "checked" : ""}> Welcome</label>
+        <label class="radio"><input type="radio" name="immigration" value="off" ${st.immigration ? "" : "checked"}> Closed</label>
+        <div style="margin-top:8px">Up to <input type="number" name="maxPopulation" value="${st.maxPopulation}" min="10" max="120" style="width:80px"> residents · <button class="btn small" type="button" id="newcomer">Bring someone now</button> <span id="nc-msg" class="muted"></span></div></div></div>
       <div class="field"><span></span><div><button class="btn primary" type="submit">Save</button> <span id="saved" class="muted"></span></div></div>
     </form>
     <h2>Danger zone</h2>
@@ -547,6 +630,18 @@ async function settings() {
     await api("/api/settings", body);
     document.getElementById("saved").textContent = "Saved.";
     refreshHeader();
+  });
+  document.getElementById("newcomer").addEventListener("click", async (ev) => {
+    ev.target.disabled = true;
+    const msg = document.getElementById("nc-msg");
+    msg.textContent = "Someone is on the way…";
+    try {
+      const p = await api("/api/newcomer", {});
+      msg.innerHTML = `${personLink(p)} moved in.`;
+    } catch (e) {
+      msg.textContent = e.message;
+    }
+    ev.target.disabled = false;
   });
   document.getElementById("reset").addEventListener("click", async () => {
     if (prompt('Type RESET to start a new town.') !== "RESET") return;
@@ -566,6 +661,7 @@ const routes = [
   [/^#\/families$/, "families", families],
   [/^#\/studio$/, "studio", studio],
   [/^#\/product\/(\d+)$/, "studio", (m) => product(m[1])],
+  [/^#\/money$/, "money", moneyPage],
   [/^#\/settings$/, "settings", settings],
 ];
 let current = "town";

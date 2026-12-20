@@ -3,9 +3,11 @@ import type { Brain } from "../engine/brain.ts";
 import type { Agent, Bond, ConversationResult, FateNudges, FateResult, Gender, LifeChoice, Milestone, Relationship, Secret, Skills } from "../types.ts";
 import { SKILLS } from "../types.ts";
 import { TICKS_PER_YEAR, HOURS_PER_DAY, ageAt, dayOf, hourOf, lifeStage } from "../clock.ts";
-import { STANCE_WEIGHT, comingOfAgeTask, conversationTask, fateTask, namingTask, reflectionTask, type FateTarget, type Side } from "./prompts.ts";
-import { LEISURE, PLACES, inheritAppearance, newWardrobe, placeKey, workplaceFor } from "./looks.ts";
-import { moveOut } from "./homes.ts";
+import { STANCE_WEIGHT, comingOfAgeTask, conversationTask, fateTask, namingTask, newcomerTask, reflectionTask, type FateTarget, type Side } from "./prompts.ts";
+import { LEISURE, LOTS, PLACES, hashString, inheritAppearance, newWardrobe, placeKey, randomAppearance, workplaceFor } from "./looks.ts";
+import { freeHouse, moveOut } from "./homes.ts";
+import { Ledger, TOWN, usd, wallet } from "../econ/ledger.ts";
+import { Economy } from "../econ/economy.ts";
 import { bondBetween, clampNum, labelFor, skillForOccupation, standing, turningPoint } from "./social.ts";
 
 const DAY = HOURS_PER_DAY;
@@ -35,9 +37,13 @@ export class World {
 
   private store: Store;
   private brain: Brain;
+  ledger: Ledger;
+  economy: Economy;
   constructor(store: Store, brain: Brain) {
     this.store = store;
     this.brain = brain;
+    this.ledger = new Ledger(store);
+    this.economy = new Economy(store, this.ledger);
   }
 
   start(): void {
@@ -75,8 +81,10 @@ export class World {
         this.routine(tick);
         if (hour === 0) this.dailyUpkeep(tick);
       });
+      this.economy.tick(tick);
       await this.comingOfAge(tick);
       await this.births(tick);
+      if (hour === 12) await this.immigration(tick).catch((e) => console.error("immigration failed:", e));
       if (hour >= 7 && hour <= 22) await this.socialise(tick);
       for (const job of this.jobs) await job(tick).catch((e) => console.error("job failed:", e));
       if (hour === 22) await this.reflect(tick);
@@ -119,7 +127,6 @@ export class World {
           const s = { ...a.skills };
           s[skill] = clampNum(s[skill] + 0.04 * (1 - s[skill] / 120), 0, 100);
           patch.skills = s;
-          patch.wealth = a.wealth + 2 + s[skill] / 40;
         }
         patch.energy = clampNum(a.energy - 3, 0, 100);
       } else {
@@ -149,14 +156,8 @@ export class World {
       const age = ageAt(a.born_tick, tick);
       const prevAge = ageAt(a.born_tick, tick - DAY);
       const stage = lifeStage(age);
-      // Cost of living; parents cover children.
-      if (stage === "adult") {
-        this.store.updateAgent(a.id, { wealth: a.wealth - 12 });
-      } else {
-        for (const pid of [a.parent_a, a.parent_b]) {
-          const p = pid ? byId.get(pid) : undefined;
-          if (p) this.store.updateAgent(p.id, { wealth: (this.store.agent(p.id)?.wealth ?? p.wealth) - 4 });
-        }
+      // Money is real now (see econ/economy.ts): rent and dividends, no invented wages.
+      if (stage !== "adult") {
         // Children pick up their parents' strengths.
         const s: Skills = { ...a.skills };
         for (const k of SKILLS) {
@@ -329,11 +330,16 @@ export class World {
       const re = result.reactions.find((r) => r.id === a.id)!;
       const w = weight(a.id);
       const fresh = this.store.agent(a.id)!;
-      this.store.updateAgent(a.id, {
-        mood: re.mood || fresh.mood,
-        thought: re.inner || fresh.thought,
-        wealth: fresh.wealth + nudges.money * Math.max(0, w) * 60,
-      });
+      this.store.updateAgent(a.id, { mood: re.mood || fresh.mood, thought: re.inner || fresh.thought });
+      // Fate moves real money, but only between the treasury and the wallet: it never creates any.
+      const give = Math.max(0, w) * (nudges.money || 0);
+      if (give > 0) {
+        const cents = Math.floor(Math.min(this.ledger.balance(TOWN) * 0.05, 2000) * give);
+        this.ledger.transfer(TOWN, wallet(a.id), cents, "fate", "Fate brought money their way");
+      } else if (give < 0) {
+        const cents = Math.floor(this.ledger.balance(wallet(a.id)) * 0.1 * -give);
+        this.ledger.transfer(wallet(a.id), TOWN, cents, "fate", "Fate cost them money");
+      }
       this.store.addMemory({ agent_id: a.id, tick, kind: "observation", content: re.memory, importance: 8, about_id: people.find((p) => p.id !== a.id)?.id ?? null });
     }
     if (people.length === 2 && nudges.closeness) {
@@ -459,6 +465,7 @@ export class World {
       lessons: this.store.lessons(self.id, 3).map((m) => m.content),
       partnerName: partnerId ? (this.store.agent(partnerId)?.name ?? null) : null,
       secrets: this.secretLines(self.id),
+      walletCents: this.ledger.balance(wallet(self.id)),
     };
   }
 
@@ -532,6 +539,14 @@ export class World {
     const ba = update(b, a, c.b_feels);
     this.store.updateAgent(a.id, { ...(c.a_inner ? { thought: c.a_inner } : {}), ...(c.a_mood ? { mood: c.a_mood } : {}) });
     this.store.updateAgent(b.id, { ...(c.b_inner ? { thought: c.b_inner } : {}), ...(c.b_mood ? { mood: c.b_mood } : {}) });
+    if (c.gift) {
+      const [giver, taker] = c.gift.by === "A" ? [a, b] : [b, a];
+      const cents = Math.min(c.gift.cents, Math.floor(this.ledger.balance(wallet(giver.id)) * 0.25));
+      if (cents > 0 && this.ledger.transfer(wallet(giver.id), wallet(taker.id), cents, "gift", `${giver.name} gave ${taker.name} money${c.gift.why ? `: ${c.gift.why}` : ""}`)) {
+        this.store.addMemory({ agent_id: giver.id, tick, kind: "observation", content: `I gave ${taker.name} ${usd(cents)}${c.gift.why ? ` ${c.gift.why}` : ""}.`, importance: 5, about_id: taker.id });
+        this.store.addMemory({ agent_id: taker.id, tick, kind: "observation", content: `${giver.name} gave me ${usd(cents)}${c.gift.why ? ` ${c.gift.why}` : ""}.`, importance: 6, about_id: giver.id });
+      } else c.gift = null;
+    }
     if (c.lie) {
       const [liar, told] = c.lie.by === "A" ? [a, b] : [b, a];
       this.store.insertSecret({ kind: "lie", holder_id: liar.id, other_id: told.id, victim_id: told.id, about: c.lie.about.replace(/^(I|they)\s+/i, ""), tick });
@@ -559,6 +574,7 @@ export class World {
       skill_shared: c.skill_shared,
       inner: { [a.name]: c.a_inner, [b.name]: c.b_inner },
       lie: c.lie ? { by: c.lie.by === "A" ? a.name : b.name, about: c.lie.about } : null,
+      gift: c.gift ? { by: c.gift.by === "A" ? a.name : b.name, cents: c.gift.cents, why: c.gift.why } : null,
     });
 
     const after = standing(ab, ba);
@@ -644,6 +660,55 @@ export class World {
         this.store.addEvent(tick, "expecting", [a.id, b.id], `${an} and ${bn} are expecting a child.`);
         break;
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Newcomers move to town while there is room.
+
+  private async immigration(tick: number): Promise<void> {
+    const s = this.store.settings();
+    if (!s.immigration) return;
+    const last = Number(this.store.getMeta("newcomer:last") ?? 0);
+    if (tick - last < 8 * HOURS_PER_DAY) return;
+    if (this.store.agents().length >= s.maxPopulation || !this.hasRoom()) return;
+    await this.welcome(tick);
+  }
+
+  /** Brings one new adult to town. Returns their id, or null if there is no room. */
+  hasRoom(): boolean {
+    return this.store.houses().length < LOTS.length || this.store.houses().some((h) => this.store.residents(h.id).length === 0);
+  }
+
+  async welcome(tick = this.store.tick, owner = false): Promise<number | null> {
+    if (!this.hasRoom()) return null;
+    this.store.setMeta("newcomer:last", String(tick));
+    const people = this.store.agents();
+    const taken = people.map((a) => a.name);
+    const summary = people.filter((a) => ageAt(a.born_tick, tick) >= 18).slice(0, 30).map((a) => `${a.name}, ${a.occupation || "no work"}`);
+    const task = newcomerTask(summary, taken);
+    const n = (await this.brain.run(task, { owner })) ?? task.mock();
+    if (taken.includes(n.name)) return null;
+    return this.store.tx(() => {
+      const home = freeHouse(this.store, tick);
+      if (home === null) return null;
+      const id = this.store.insertAgent({
+        name: n.name, gender: n.gender, born_tick: tick - n.age * TICKS_PER_YEAR - Math.floor(Math.random() * TICKS_PER_YEAR),
+        traits: n.traits, skills: n.skills as Skills,
+        backstory: `${n.backstory} Moved to Agentville on Day ${dayOf(tick)}: ${n.why}`,
+        values_text: n.values, fears: n.fears, goal: n.goal, occupation: n.occupation, mood: n.mood, energy: 80, wealth: 0,
+        parent_a: null, parent_b: null, generation: 1, status: "alive", activity: "at home",
+        appearance: randomAppearance(n.gender, n.age, hashString(n.name)),
+        home_id: home, place: "home", thought: n.why, refuses_work: false,
+      });
+      for (const other of this.store.agents()) {
+        if (other.id === id) continue;
+        this.store.saveRel({ from_id: id, to_id: other.id, affinity: 0, trust: 35, attraction: 0, kin: "", interactions: 0, last_tick: tick });
+        this.store.saveRel({ from_id: other.id, to_id: id, affinity: 0, trust: 30, attraction: 0, kin: "", interactions: 0, last_tick: tick });
+      }
+      this.store.addMemory({ agent_id: id, tick, kind: "observation", content: `I moved to Agentville today. ${n.why}`, importance: 9, about_id: null });
+      this.store.addEvent(tick, "arrival", [id], `${n.name}, ${n.age}, moved to town to work as ${/^[aeiou]/i.test(n.occupation) ? "an" : "a"} ${n.occupation}. ${n.why}`);
+      return id;
+    });
   }
 
   // -------------------------------------------------------------------------

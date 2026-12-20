@@ -14,7 +14,10 @@ import { LOTS, MAP_H, MAP_W, PLACES, ROADS } from "./sim/looks.ts";
 import { Studio } from "./studio/studio.ts";
 import { Stripe } from "./studio/stripe.ts";
 import { renderCover } from "./studio/cover.ts";
-import { handleStore, productPdf, PUBLIC_PREFIXES } from "./studio/storefront.ts";
+import { commissionPdf, handleStore, productFile, PUBLIC_PREFIXES } from "./studio/storefront.ts";
+import { OWNER, STRIPE, TOWN, wallet } from "./econ/ledger.ts";
+import { Withdrawals, WithdrawError, type Source } from "./econ/withdraw.ts";
+import { ESCROW } from "./studio/studio.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const publicDir = join(root, "public");
@@ -33,6 +36,7 @@ const brain = new Brain(store);
 const world = new World(store, brain);
 const studio = new Studio(store, brain, Stripe.fromEnv(), process.env.PUBLIC_URL ?? null);
 world.jobs.push((tick) => studio.tick(tick));
+const withdrawals = new Withdrawals(store, world.ledger, studio.stripe);
 if (store.getMeta("running") !== "0") world.start();
 
 // ---------------------------------------------------------------------------
@@ -51,10 +55,19 @@ function personSummary(a: Agent, tick: number) {
   const age = ageAt(a.born_tick, tick);
   return {
     id: a.id, name: a.name, gender: a.gender, age, stage: lifeStage(age), occupation: a.occupation, mood: a.mood,
-    activity: a.activity, energy: Math.round(a.energy), wealth: Math.round(a.wealth), generation: a.generation,
+    activity: a.activity, energy: Math.round(a.energy), wallet: world.ledger.balance(wallet(a.id)), generation: a.generation,
     partner: partnerOf(a.id), appearance: a.appearance, home_id: a.home_id, place: a.place, thought: a.thought,
     refuses_work: a.refuses_work,
   };
+}
+
+function walletName(w: string, n: Map<number, string>): string {
+  if (w === TOWN) return "Town treasury";
+  if (w === OWNER) return "You (withdrawn)";
+  if (w === STRIPE) return "Stripe (real sales)";
+  if (w === ESCROW) return "Held for commissions";
+  const id = Number(w.split(":")[1]);
+  return n.get(id) ?? "former resident";
 }
 
 const nudge = (v: unknown): -1 | 0 | 1 => (Number(v) > 0 ? 1 : Number(v) < 0 ? -1 : 0);
@@ -89,6 +102,73 @@ const api: Record<string, (req: IncomingMessage, url: URL, body: any) => unknown
         lastError: brain.lastError || null,
       },
     };
+  },
+  "GET /api/money": async () => {
+    const n = names();
+    const ledger = world.ledger;
+    const balances = ledger.balances();
+    const tick = store.tick;
+    let stripeBalance: { available: number; pending: number } | null = null;
+    let stripeError: string | null = null;
+    if (studio.stripe) {
+      try {
+        stripeBalance = await studio.stripe.balance();
+      } catch (e) {
+        stripeError = e instanceof Error ? e.message : String(e);
+      }
+    }
+    return {
+      summary: { ...ledger.summary(), escrow: balances.get(ESCROW) ?? 0 },
+      income: ledger.incomeByKind(),
+      sources: studio.bySource(),
+      wallets: store.agents()
+        .map((a) => ({ id: a.id, name: a.name, age: ageAt(a.born_tick, tick), occupation: a.occupation, cents: balances.get(wallet(a.id)) ?? 0 }))
+        .sort((x, y) => y.cents - x.cents),
+      entries: ledger.entries(undefined, 80).map((e) => ({ ...e, time: stamp(e.tick), from: walletName(e.from_w, n), to: walletName(e.to_w, n) })),
+      payouts: withdrawals.list(30),
+      stripe: { configured: !!studio.stripe, testMode: studio.stripe?.testMode ?? false, balance: stripeBalance, error: stripeError },
+      offers: studio.offers().map((o) => ({ key: o.key, url: o.link_url })),
+      publicUrl: studio.publicUrl,
+    };
+  },
+  "POST /api/money/withdraw": async (_r, _u, body) => {
+    const from = String(body?.from ?? "") as Source;
+    if (!(from === "town" || from === "everyone" || /^agent:\d+$/.test(from))) throw new HttpError(400, "Choose a wallet");
+    if (from.startsWith("agent:") && !store.agent(Number(from.slice(6)))) throw new HttpError(404, "No such resident");
+    const all = body?.all === true;
+    const cents = Math.round(Number(body?.dollars) * 100);
+    if (!all && !(cents >= 1)) throw new HttpError(400, "Enter an amount");
+    let out;
+    try {
+      out = await withdrawals.withdraw(from, all ? "all" : cents, body?.payout === true);
+    } catch (e) {
+      if (e instanceof WithdrawError) throw new HttpError(400, e.message);
+      throw e;
+    }
+    const taken = out.parts.reduce((s, [, c]) => s + c, 0);
+    const amount = `$${(taken / 100).toFixed(2)}`;
+    const tick = store.tick;
+    if (from.startsWith("agent:")) {
+      const id = Number(from.slice(6));
+      // They notice, and react in their own way. This uses a model call, so it runs in the background.
+      world.fate([id], `${amount} vanished from their wallet overnight, taken by a force they cannot see or argue with.`, { money: 0, closeness: 0, mood: -1 })
+        .catch((e) => console.error("withdrawal reaction failed:", e));
+    } else {
+      const who = from === "town" ? "the town treasury" : "every wallet in town";
+      store.tx(() => {
+        store.addEvent(tick, "fate", [], `${amount} vanished from ${who}, taken by an unseen hand.`);
+        for (const a of store.agents()) if (ageAt(a.born_tick, tick) >= 13) {
+          store.addMemory({ agent_id: a.id, tick, kind: "observation", content: `${amount} vanished from ${who} today. Nobody can explain it.`, importance: 7, about_id: null });
+        }
+      });
+    }
+    return { ...out, taken };
+  },
+  "POST /api/newcomer": async () => {
+    if (!world.hasRoom()) throw new HttpError(400, "Every lot in town is taken");
+    const id = await world.welcome(store.tick, true);
+    if (id === null) throw new HttpError(400, "Nobody could move in");
+    return personSummary(store.agent(id)!, store.tick);
   },
   "GET /api/map": () => ({ w: MAP_W, h: MAP_H, places: PLACES, lots: LOTS, roads: ROADS }),
   "GET /api/world": () => {
@@ -190,8 +270,14 @@ const api: Record<string, (req: IncomingMessage, url: URL, body: any) => unknown
       stripeTestMode: studio.stripe?.testMode ?? false,
       publicUrl: studio.publicUrl,
       totals: studio.totals(),
+      sources: studio.bySource(),
+      offers: studio.offers().map((o) => ({ key: o.key, url: o.link_url, price: o.price_cents / 100 })),
+      commissions: studio.commissions(30).map((c) => ({
+        id: c.id, status: c.status, request: c.request, title: c.title, reason: c.reason, amount: c.amount_cents / 100,
+        writer: c.writer_id ? { id: c.writer_id, name: n.get(c.writer_id) ?? "former resident" } : null, created: stamp(c.tick),
+      })),
       products: studio.products().map((p) => ({
-        id: p.id, slug: p.slug, stage: p.stage, title: p.listing?.title ?? p.idea.title, kind: p.idea.kind, audience: p.idea.audience,
+        id: p.id, slug: p.slug, stage: p.stage, format: p.format, title: p.listing?.title ?? p.idea.title, kind: p.idea.kind, audience: p.idea.audience,
         price: p.listing?.priceUsd ?? p.idea.priceUsd, sales: p.sales, revenue: p.revenue_cents / 100, review_score: p.review_score,
         revisions: p.revisions, created: stamp(p.created_tick), link_url: p.link_url, error: p.error, team: team(p.team as never),
       })),
@@ -234,7 +320,10 @@ const api: Record<string, (req: IncomingMessage, url: URL, body: any) => unknown
     num("reflectionsPerDay", 0, 30);
     num("maxCallsPerHour", 1, 2000);
     num("studioMaxActive", 1, 3);
+    num("maxPopulation", 10, 120);
     if (typeof body?.studioEnabled === "boolean") next.studioEnabled = body.studioEnabled;
+    if (typeof body?.immigration === "boolean") next.immigration = body.immigration;
+    if (body?.immigration === "on" || body?.immigration === "off") next.immigration = body.immigration === "on";
     if (body?.studioEnabled === "on" || body?.studioEnabled === "off") next.studioEnabled = body.studioEnabled === "on";
     for (const k of ["cliChatModel", "cliDeepModel", "apiChatModel", "apiDeepModel"] as const) {
       if (typeof body?.[k] === "string" && /^[\w.\-:\[\]]{2,60}$/.test(body[k])) next[k] = body[k];
@@ -293,16 +382,23 @@ const server = createServer(async (req, res) => {
       if (await handleStore(url0.pathname, url0, res, studio, store)) return;
     }
     // Owner-only raw files.
-    if (url0.pathname === "/api/product/pdf" || url0.pathname === "/api/product/cover") {
+    if (url0.pathname === "/api/product/pdf" || url0.pathname === "/api/product/cover" || url0.pathname === "/api/commission/pdf") {
       if (!authorised(req)) {
         res.writeHead(401, { "www-authenticate": 'Basic realm="Agentville"' });
         return res.end("Authentication required");
       }
+      if (url0.pathname === "/api/commission/pdf") {
+        const c = studio.commissions(500).find((x) => x.id === Number(url0.searchParams.get("id")));
+        if (!c || c.status !== "done") return send(res, 404, { error: "No such commission" });
+        res.writeHead(200, { "content-type": "application/pdf" });
+        return res.end(commissionPdf(c, store.agent(c.writer_id ?? 0)?.name ?? "a resident"));
+      }
       const p = studio.product(Number(url0.searchParams.get("id")));
       if (!p) return send(res, 404, { error: "No such product" });
       if (url0.pathname.endsWith("pdf")) {
-        res.writeHead(200, { "content-type": "application/pdf", "content-disposition": `inline; filename="${p.slug}.pdf"` });
-        return res.end(productPdf(store, p));
+        const file = productFile(store, p);
+        res.writeHead(200, { "content-type": file.type, "content-disposition": `inline; filename="${p.slug}.${file.ext}"` });
+        return res.end(file.body);
       }
       if (!p.cover) return send(res, 404, { error: "No cover yet" });
       res.writeHead(200, { "content-type": "image/svg+xml" });
