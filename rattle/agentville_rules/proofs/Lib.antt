@@ -1,0 +1,3 @@
+-- Every goal is tried with the automatic tactic. If the build reports a goal
+-- it cannot close, write that proof here by hand (see docs/GUIDE.md).
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

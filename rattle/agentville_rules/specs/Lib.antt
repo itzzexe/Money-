@@ -1,0 +1,42 @@
+-- The rules of Agentville, written as plain maths.
+--
+-- Affinity runs from -100 to 100 in the TypeScript app. Here it is stored as
+-- "warmth" = affinity + 100, so it fits an unsigned byte: 0 ..= 200.
+-- Attraction runs from 0 to 100 in both.
+
+from Prim.Native.Nat use ℕ
+from native.Bool use leb
+from std.Bool use Bool, cond, not, ◌&&◌
+
+-- Raise warmth by `up`, cap it at 200, then lower it by `down`, floored at 0.
+abbrev pub adjust : ℕ → ℕ → ℕ → ℕ
+adjust current up down = min 200 (current + up) - down
+
+-- How two people stand with each other.
+-- 0 enemies, 1 rivals, 2 neutral, 3 friends, 4 close friends.
+abbrev pub standing : ℕ → ℕ → ℕ
+standing ab ba =
+  cond (leb (ab + ba) 120) 0
+    (cond (leb (ab + ba) 170) 1
+      (cond (leb 160 (min ab ba)) 4
+        (cond (leb 130 (min ab ba)) 3 2)))
+
+abbrev pub adults : ℕ → ℕ → Bool
+adults age_a age_b = leb 18 age_a && leb 18 age_b
+
+abbrev pub may_date : ℕ → ℕ → Bool → Bool → Bool → ℕ → ℕ → ℕ → ℕ → Bool
+may_date age_a age_b related a_free b_free attr_ab attr_ba warm_ab warm_ba =
+  adults age_a age_b && not related && a_free && b_free
+    && leb 40 (min attr_ab attr_ba) && leb 130 (min warm_ab warm_ba)
+
+abbrev pub may_marry : ℕ → ℕ → Bool → Bool → ℕ → ℕ → ℕ → Bool
+may_marry age_a age_b related dating_each_other days warm_ab warm_ba =
+  adults age_a age_b && not related && dating_each_other
+    && leb 5 days && leb 155 (min warm_ab warm_ba)
+
+abbrev pub may_have_child : ℕ → ℕ → Bool → Bool → Bool → ℕ → Bool → ℕ → ℕ → ℕ → ℕ → Bool
+may_have_child age_a age_b related together married days expecting kids youngest_days warm_ab warm_ba =
+  adults age_a age_b && leb age_a 48 && leb age_b 48 && not related && together
+    && (married || leb 10 days) && not expecting
+    && leb (kids + 1) 4 && leb 12 youngest_days
+    && leb 150 (min warm_ab warm_ba)

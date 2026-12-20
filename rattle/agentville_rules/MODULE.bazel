@@ -1,0 +1,7 @@
+"""The relationship rules of Agentville as a stand-alone Rattle crate."""
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../../../rattle",  # Point this at your checkout of anthropics/rattle.
+)

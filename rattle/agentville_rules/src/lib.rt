@@ -1,0 +1,86 @@
+//! The relationship rules of Agentville.
+//!
+//! The TypeScript town asks these questions before it lets the model choose a
+//! milestone. Each function states its rule as a contract, and the build proves
+//! that the code meets it. Nothing here does IO, so every function is total.
+//!
+//! Affinity is stored as warmth = affinity + 100, in 0 ..= 200.
+
+#![total]
+
+/// Warmth after a conversation: up first (capped at 200), then down (floored at 0).
+pub fn adjust(current: u8, up: u8, down: u8) -> u8
+    requires { current ≤ 200 }
+    ensures { result ≡ specs.adjust current up down }
+    ensures { result ≤ 200 }
+{
+    let raised = if up > 200 - current { 200 } else { current + up };
+    if down > raised { 0 } else { raised - down }
+}
+
+/// 0 enemies, 1 rivals, 2 neutral, 3 friends, 4 close friends.
+pub fn standing(ab: u8, ba: u8) -> u8
+    ensures { result ≡ specs.standing ab ba }
+    ensures { result ≤ 4 }
+{
+    let sum = ab as u16 + ba as u16;
+    let low = if ab < ba { ab } else { ba };
+    if sum <= 120 {
+        0
+    } else if sum <= 170 {
+        1
+    } else if low >= 160 {
+        4
+    } else if low >= 130 {
+        3
+    } else {
+        2
+    }
+}
+
+/// May two people start dating?
+pub fn may_date(
+    age_a: u8, age_b: u8, related: bool, a_free: bool, b_free: bool,
+    attr_ab: u8, attr_ba: u8, warm_ab: u8, warm_ba: u8,
+) -> bool
+    ensures { result ≡ specs.may_date age_a age_b related a_free b_free attr_ab attr_ba warm_ab warm_ba }
+    // The safety rule: never children, never relatives, never anyone already taken.
+    ensures { result ≡ true → 18 ≤ age_a × 18 ≤ age_b × related ≡ false × a_free ≡ true × b_free ≡ true }
+{
+    let attraction = if attr_ab < attr_ba { attr_ab } else { attr_ba };
+    let warmth = if warm_ab < warm_ba { warm_ab } else { warm_ba };
+    age_a >= 18 && age_b >= 18 && !related && a_free && b_free
+        && attraction >= 40 && warmth >= 130
+}
+
+/// May a dating couple marry?
+pub fn may_marry(
+    age_a: u8, age_b: u8, related: bool, dating_each_other: bool, days: u16,
+    warm_ab: u8, warm_ba: u8,
+) -> bool
+    ensures { result ≡ specs.may_marry age_a age_b related dating_each_other days warm_ab warm_ba }
+    // Only two adults who are dating each other, and never relatives. Because
+    // they must already be dating each other, nobody ends up in two bonds.
+    ensures { result ≡ true → 18 ≤ age_a × 18 ≤ age_b × related ≡ false × dating_each_other ≡ true }
+{
+    let warmth = if warm_ab < warm_ba { warm_ab } else { warm_ba };
+    age_a >= 18 && age_b >= 18 && !related && dating_each_other
+        && days >= 5 && warmth >= 155
+}
+
+/// May a couple decide to have a child?
+/// `youngest_days` is the age in days of their youngest child, or 65535 if none.
+pub fn may_have_child(
+    age_a: u8, age_b: u8, related: bool, together: bool, married: bool, days: u16,
+    expecting: bool, kids: u8, youngest_days: u16, warm_ab: u8, warm_ba: u8,
+) -> bool
+    ensures { result ≡ specs.may_have_child age_a age_b related together married days expecting kids youngest_days warm_ab warm_ba }
+    // Never relatives, never one pregnancy on top of another, never more than four children.
+    ensures { result ≡ true → related ≡ false × together ≡ true × expecting ≡ false × kids < 4 }
+{
+    let warmth = if warm_ab < warm_ba { warm_ab } else { warm_ba };
+    age_a >= 18 && age_b >= 18 && age_a <= 48 && age_b <= 48 && !related && together
+        && (married || days >= 10) && !expecting
+        && kids < 4 && youngest_days >= 12
+        && warmth >= 150
+}

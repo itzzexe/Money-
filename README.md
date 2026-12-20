@@ -90,3 +90,9 @@ npm run dev          # offline engine
 npm test             # simulates 120 town days offline
 npm run typecheck
 ```
+
+## Rattle experiment
+
+`rattle/agentville_rules/` holds the relationship rules (who may date, marry, or have a child)
+rewritten in [Rattle](https://github.com/anthropics/rattle) with proven contracts. It is a side
+experiment, not used by the app, and it has not been compiled yet. See its README.
