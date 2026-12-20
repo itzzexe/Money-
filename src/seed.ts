@@ -1,6 +1,8 @@
 import type { Store } from "./db.ts";
 import type { Gender, Skills, Traits } from "./types.ts";
 import { TICKS_PER_YEAR } from "./clock.ts";
+import { hashString, randomAppearance } from "./sim/looks.ts";
+import { furnishTown } from "./sim/homes.ts";
 
 interface Founder {
   name: string;
@@ -118,7 +120,11 @@ function rand(min: number, max: number): number {
 }
 
 export function seedTown(store: Store): void {
-  if (store.agents().length) return;
+  if (!store.agents().length) foundTown(store);
+  furnishTown(store);
+}
+
+function foundTown(store: Store): void {
   const tick = store.tick;
   store.tx(() => {
     const ids = FOUNDERS.map((f) => {
@@ -130,6 +136,7 @@ export function seedTown(store: Store): void {
         traits, skills, backstory: f.backstory, values_text: f.values, fears: f.fears, goal: f.goal,
         occupation: f.occupation, mood: f.mood, energy: 80, wealth: 100, parent_a: null, parent_b: null,
         generation: 1, status: "alive", activity: "settling in",
+        appearance: randomAppearance(f.gender, f.age, hashString(f.name)), home_id: null, place: "", thought: "", refuses_work: false,
       });
     });
     for (const a of ids) {

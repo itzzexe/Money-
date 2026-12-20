@@ -132,6 +132,49 @@ form.settings { max-width: 620px; }
 .empty { color: var(--muted); padding: 30px 0; }
 .more { margin-top: 18px; }
 
+/* World */
+main:has(.world) { max-width: 1440px; }
+.world { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 28px; }
+.map-wrap { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #8fbf6a; line-height: 0; }
+#map { width: 100%; display: block; image-rendering: pixelated; }
+.map-bar { display: flex; justify-content: space-between; gap: 16px; margin-top: 8px; font-size: 13px; }
+.map-tools { display: flex; gap: 6px; align-items: center; flex: none; }
+#map { touch-action: none; }
+.check { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); white-space: nowrap; }
+.panel { position: sticky; top: 76px; align-self: start; }
+.panel h2:first-child { margin-top: 0; }
+.card { display: flex; gap: 14px; align-items: center; }
+.card-name { font-weight: 600; font-size: 17px; }
+.portrait { width: 100px; height: 110px; image-rendering: pixelated; border-radius: 6px; border: 1px solid var(--line); flex: none; }
+.portrait.big { width: 120px; height: 132px; }
+.person-head:has(.portrait) { align-items: center; gap: 20px; }
+.thought-box { margin: 16px 0 0; padding: 10px 12px; border-left: 2px solid var(--faint); color: var(--muted); font-style: italic; }
+form.fate { display: grid; gap: 10px; margin-top: 8px; }
+form.fate h2 { margin-bottom: 0; }
+form.fate textarea, form.fate select { font: inherit; font-size: 14px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); width: 100%; }
+form.fate textarea { resize: vertical; }
+form.fate label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.nudges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.fate-result { margin-top: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 14px; }
+.fate-result p { margin-bottom: 8px; }
+.fate-result p:last-child { margin-bottom: 0; }
+.stance { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); margin-right: 4px; }
+.stance.embrace, .stance.accept { color: var(--accent); border-color: #bcd2c8; }
+.stance.resist { color: var(--warm); border-color: #e6c9a8; }
+.stance.refuse, .stance.defy { color: var(--bad); border-color: #e3b8ae; }
+.inner { color: var(--muted); font-style: italic; }
+.line.thought, .line.lie { font-size: 13.5px; }
+.line.lie { color: var(--bad); }
+.kind.affair, .kind.betrayal, .kind.exposed { color: var(--bad); }
+.kind.fate, .kind.defiance, .kind.rebellion { color: var(--warm); }
+.link { font: inherit; background: none; border: 0; padding: 0; cursor: pointer; color: inherit; text-align: left; }
+.link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 1100px) {
+  .world { grid-template-columns: 1fr; }
+  .panel { position: static; }
+}
+
 @media (max-width: 860px) {
   .bar { flex-wrap: wrap; gap: 12px 20px; padding: 12px 18px; }
   .clock { margin-left: 0; }

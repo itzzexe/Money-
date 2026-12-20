@@ -1,3 +1,5 @@
+import { TownView, portrait } from "/world.js";
+
 const view = document.getElementById("view");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -58,23 +60,28 @@ const FILTERS = {
   All: [],
   Conversations: ["conversation"],
   Relationships: ["friendship", "conflict", "reconciliation", "drift", "romance", "breakup", "marriage"],
+  Secrets: ["affair", "betrayal", "confession", "exposed"],
+  Fate: ["fate", "defiance"],
   Family: ["romance", "marriage", "expecting", "birth"],
-  Work: ["pitch", "studio", "review", "launch", "sale"],
-  Life: ["milestone", "birthday", "goal", "founding", "system"],
+  Work: ["pitch", "studio", "review", "launch", "sale", "rebellion"],
+  Life: ["milestone", "birthday", "goal", "choice", "rebellion", "founding", "system"],
 };
-const BIG = new Set(["romance", "marriage", "birth", "breakup", "expecting", "reconciliation", "launch", "sale"]);
+const BIG = new Set(["romance", "marriage", "birth", "breakup", "expecting", "reconciliation", "launch", "sale", "betrayal", "affair", "fate", "defiance", "rebellion"]);
 const KIND_LABEL = {
   conversation: "", friendship: "Friendship", conflict: "Conflict", reconciliation: "Made up", drift: "Drift", romance: "Romance",
   breakup: "Break-up", marriage: "Wedding", expecting: "Expecting", birth: "Birth", milestone: "Milestone", birthday: "Birthday",
   goal: "New goal", founding: "Founding", system: "System",
   pitch: "Pitch", studio: "Studio", review: "Review", launch: "Launch", sale: "Sale",
+  affair: "Affair", betrayal: "Betrayal", confession: "Confession", exposed: "Caught lying", choice: "Choice",
+  rebellion: "Rebellion", fate: "Fate", defiance: "Defiance",
 };
+const STANCE_LABEL = { embrace: "embraced it", accept: "accepted it", resist: "resisted", refuse: "refused", defy: "defied it" };
 let townFilter = "All";
 const opened = new Set();
 
 function eventRow(e) {
   const kind = KIND_LABEL[e.type] ?? e.type;
-  const open = e.type === "conversation"
+  const open = e.type === "conversation" || e.type === "fate"
     ? `<button class="open" data-open="${e.id}">${opened.has(e.id) ? "Hide" : "Read"}</button>` : "";
   return `<li class="event ${BIG.has(e.type) ? "big" : ""}" data-id="${e.id}">
     <time>${esc(e.time)}</time>
@@ -87,6 +94,12 @@ function eventRow(e) {
 
 function renderDialogue(e) {
   const d = e.detail || {};
+  if (e.type === "fate") {
+    return `<div class="dialogue">
+      <div class="setting">What happened: ${esc(d.text)}</div>
+      ${(d.reactions || []).map((r) => `<p class="line"><span class="who">${esc((r.name || "").split(" ")[0])}</span><span class="stance ${r.stance}">${esc(STANCE_LABEL[r.stance] || r.stance)}</span> ${esc(r.action)} <span class="inner">“${esc(r.inner)}”</span></p>`).join("")}
+    </div>`;
+  }
   const shifts = Object.entries(d.feelings || {}).map(([name, f]) => {
     const parts = [["warmth", f.affinity], ["trust", f.trust], ["attraction", f.attraction]]
       .filter(([, v]) => v)
@@ -96,6 +109,8 @@ function renderDialogue(e) {
   return `<div class="dialogue">
     ${d.setting ? `<div class="setting">${esc(d.setting)}</div>` : ""}
     ${(d.dialogue || []).map((l) => `<p class="line"><span class="who">${esc(l.speaker.split(" ")[0])}</span>${esc(l.line)}</p>`).join("")}
+    ${Object.entries(d.inner || {}).filter(([, t]) => t).map(([n, t]) => `<p class="line thought"><span class="who">${esc(n.split(" ")[0])}</span><span class="inner">thinks: ${esc(t)}</span></p>`).join("")}
+    ${d.lie ? `<p class="line lie"><span class="who">${esc(d.lie.by.split(" ")[0])}</span>lied: ${esc(d.lie.about)}</p>` : ""}
     ${shifts.length ? `<div class="shift">${shifts.join("")}</div>` : ""}
   </div>`;
 }
@@ -167,6 +182,163 @@ view.addEventListener("click", async (ev) => {
 });
 
 // ---------------------------------------------------------------------------
+// World: the map, and the hand of fate
+
+let townView = null;
+let worldTimer = null;
+let worldMap = null;
+let picked = null; // { person } or { house }
+let lastWorld = null;
+
+function stopWorld() {
+  townView?.stop();
+  townView = null;
+  clearInterval(worldTimer);
+  worldTimer = null;
+}
+
+async function world() {
+  stopWorld();
+  worldMap = worldMap || (await api("/api/map"));
+  view.innerHTML = `<div class="world">
+    <div class="map-col">
+      <div class="map-wrap"><canvas id="map"></canvas></div>
+      <div class="map-bar">
+        <span class="muted">Drag to look around, scroll to zoom. Click anyone to follow them or shape their fate; click a house to see who lives there.</span>
+        <span class="map-tools">
+          <button class="chip" type="button" data-zoom="1">Whole town</button>
+          <button class="chip" type="button" data-zoom="2">Closer</button>
+          <button class="chip" type="button" data-zoom="3.5">Street</button>
+          <label class="check"><input type="checkbox" id="names" checked> Names</label>
+        </span>
+      </div>
+      <h2>Lately</h2>
+      <ul class="feed" id="lately"></ul>
+    </div>
+    <aside class="panel" id="panel"></aside>
+  </div>`;
+  townView = window.townView = new TownView(document.getElementById("map"), worldMap, (person, house) => {
+    picked = person ? { person: person.id } : house ? { house: house.id } : null;
+    renderPanel();
+  });
+  document.getElementById("names").addEventListener("change", (e) => (townView.showNames = e.target.checked));
+  document.querySelectorAll("[data-zoom]").forEach((b) => b.addEventListener("click", () => townView.setZoom(Number(b.dataset.zoom))));
+  if (picked?.person) townView.selected = picked.person;
+  const tick = async () => {
+    const w = await api("/api/world").catch(() => null);
+    if (!w || !townView) return;
+    lastWorld = w;
+    townView.update(w);
+    document.getElementById("lately").innerHTML = w.recent.map(eventRow).join("") || `<li class="empty">Nothing yet.</li>`;
+    renderPanel();
+  };
+  await tick();
+  worldTimer = setInterval(tick, 3000);
+}
+
+function personCard(p) {
+  return `<div class="card">
+      <canvas id="portrait" class="portrait"></canvas>
+      <div>
+        <div class="card-name"><a href="#/person/${p.id}">${esc(p.name)}</a></div>
+        <div class="muted">${p.age ? `${p.age}` : "newborn"}${p.occupation ? `, ${esc(p.occupation)}` : ""}${p.refuses_work ? " · won't work for the studio" : ""}</div>
+        <div class="muted">${esc(p.activity)} · feeling ${esc(p.mood)}</div>
+        ${p.partner ? `<div class="muted">${p.partner.status === "married" ? "Married to" : "With"} ${esc(p.partner.name)}</div>` : ""}
+      </div>
+    </div>
+    ${p.thought ? `<p class="thought-box">“${esc(p.thought)}”</p>` : ""}`;
+}
+
+function renderPanel() {
+  const panel = document.getElementById("panel");
+  if (!panel || !lastWorld) return;
+  const w = lastWorld;
+  const key = picked?.person ? `p${picked.person}` : picked?.house ? `h${picked.house}` : "none";
+  // The same person stays selected: refresh their card, keep the form and any result.
+  if (picked?.person && panel.dataset.key === key) {
+    const p = w.people.find((x) => x.id === picked.person);
+    const area = document.getElementById("card-area");
+    if (p && area) {
+      const html = personCard(p);
+      if (area.dataset.html !== html) {
+        area.innerHTML = html;
+        area.dataset.html = html;
+        portrait(document.getElementById("portrait"), p, 5);
+      }
+      return;
+    }
+  }
+  panel.dataset.key = key;
+  if (picked?.house) {
+    const h = w.houses.find((x) => x.id === picked.house);
+    const people = w.people.filter((p) => p.home_id === picked.house);
+    panel.innerHTML = `<h2 style="margin-top:0">House</h2>
+      ${people.length ? `<ul class="now">${people.map((p) => `<li><button class="link" data-pick="${p.id}">${esc(p.name)}</button><span>${esc(p.activity)}</span></li>`).join("")}</ul>` : `<p class="muted">Empty. Someone may move in one day.</p>`}
+      <p class="faint" style="margin-top:10px">Built ${h ? "on lot " + (h.lot + 1) : ""}</p>`;
+    return;
+  }
+  const p = picked?.person ? w.people.find((x) => x.id === picked.person) : null;
+  if (!p) {
+    panel.innerHTML = `<h2 style="margin-top:0">Watching from afar</h2>
+      <p class="muted">Nobody here knows you exist. Click a person to see what they are thinking, or to send something into their life.</p>
+      <p class="muted">They decide what to do with it. They can go along with fate, fight it, or do the opposite out of spite.</p>`;
+    return;
+  }
+  const others = w.people.filter((x) => x.id !== p.id).sort((a, b) => a.name.localeCompare(b.name));
+  panel.innerHTML = `<div id="card-area" data-html="${esc(personCard(p))}">${personCard(p)}</div>
+    <form class="fate" id="fate">
+      <h2>Shape fate</h2>
+      <textarea name="text" rows="3" maxlength="400" placeholder="Something that happens to them. For example: they find a letter from someone they lost, or a stranger offers them a job far away."></textarea>
+      <label>Together with
+        <select name="with"><option value="">Just ${esc(p.name.split(" ")[0])}</option>${others.map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join("")}</select>
+      </label>
+      <div class="nudges">
+        <label>Money<select name="money"><option value="0">—</option><option value="1">gain</option><option value="-1">loss</option></select></label>
+        <label>Between them<select name="closeness" disabled><option value="0">—</option><option value="1">closer</option><option value="-1">apart</option></select></label>
+        <label>Mood<select name="mood"><option value="0">—</option><option value="1">lift</option><option value="-1">weigh</option></select></label>
+      </div>
+      <button class="btn primary" type="submit">Let it happen</button>
+      <div id="fate-out"></div>
+    </form>`;
+  portrait(document.getElementById("portrait"), p, 5);
+  const form = document.getElementById("fate");
+  form.with.addEventListener("change", () => {
+    form.closeness.disabled = !form.with.value;
+    if (!form.with.value) form.closeness.value = "0";
+  });
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const text = form.text.value.trim();
+    if (text.length < 3) return;
+    form.dataset.busy = "1";
+    const btn = form.querySelector("button");
+    btn.disabled = true;
+    const out = document.getElementById("fate-out");
+    out.innerHTML = `<p class="muted">Fate is unfolding. With a real model this takes a little while.</p>`;
+    try {
+      const targets = [p.id, ...(form.with.value ? [Number(form.with.value)] : [])];
+      const res = await api("/api/fate", { targets, text, nudges: { money: form.money.value, closeness: form.closeness.value, mood: form.mood.value } });
+      const nameOf = (id) => w.people.find((x) => x.id === id)?.name.split(" ")[0] ?? "?";
+      out.innerHTML = `<div class="fate-result"><p>${esc(res.result.outcome)}</p>
+        ${res.result.reactions.map((r) => `<p><b>${esc(nameOf(r.id))}</b> <span class="stance ${r.stance}">${esc(STANCE_LABEL[r.stance])}</span> ${esc(r.action)}<br><span class="inner">“${esc(r.inner)}”</span></p>`).join("")}</div>`;
+      form.text.value = "";
+    } catch (e) {
+      out.innerHTML = `<p class="down">${esc(e.message)}</p>`;
+    }
+    btn.disabled = false;
+    delete form.dataset.busy;
+  });
+}
+
+view.addEventListener("click", (ev) => {
+  const id = ev.target.dataset?.pick;
+  if (!id) return;
+  picked = { person: Number(id) };
+  if (townView) townView.selected = Number(id);
+  renderPanel();
+});
+
+// ---------------------------------------------------------------------------
 // People
 
 async function people() {
@@ -203,14 +375,20 @@ async function person(id) {
     ...p.family.children.map((x) => ["Child", x]),
   ];
   const known = p.relationships.filter((r) => r.interactions > 0 || r.label !== "stranger");
+  const STATUS = { hidden: "still hidden", confessed: "confessed", discovered: "found out", over: "buried" };
+  const secretText = (x) => x.kind === "affair"
+    ? `${esc(x.holder.name)} is seeing ${esc(x.other.name)} behind ${esc(x.victim?.name ?? "someone")}'s back`
+    : `${esc(x.holder.name)} lied to ${esc(x.other.name)}: ${esc(x.about)}`;
   view.innerHTML = `
     <div class="person-head">
-      <div>
+      <canvas id="portrait" class="portrait big"></canvas>
+      <div style="flex:1">
         <h1>${esc(p.name)}</h1>
         <div class="meta">${p.age}, ${esc(p.gender)}${p.occupation ? `, ${esc(p.occupation)}` : ""} · generation ${p.generation} · feeling ${esc(p.mood)} · ${esc(p.activity)}</div>
       </div>
       <div class="goal"><span class="faint">Goal</span><br>${esc(p.goal)}</div>
     </div>
+    ${p.thought ? `<p class="thought-box">Private thought: “${esc(p.thought)}”</p>` : ""}
     <div class="cols">
       <div>
         <h2>About</h2>
@@ -235,10 +413,14 @@ async function person(id) {
         </li>`).join("") || `<li class="muted">Keeps to themselves so far.</li>`}</ul>
       </div>
     </div>
+    ${p.secrets.length ? `<h2>Secrets</h2><p class="faint" style="margin-top:-6px">Only you can see these.</p>
+      <ul class="memories">${p.secrets.map((x) => `<li><time>${esc(x.time)}</time><span>${secretText(x)} <span class="faint">· ${STATUS[x.status]}</span></span></li>`).join("")}</ul>` : ""}
+    ${p.fates.length ? `<h2>Fate</h2><ul class="memories">${p.fates.map((f) => `<li><time>${esc(f.time)}</time><span>${esc(f.text)}${f.reaction ? ` <span class="stance ${f.reaction.stance}">${esc(STANCE_LABEL[f.reaction.stance])}</span> ${esc(f.reaction.action)}` : f.status === "failed" ? ` <span class="faint">· did not happen</span>` : ""}</span></li>`).join("")}</ul>` : ""}
     <h2>Memories and lessons</h2>
     <ul class="memories">${p.memories.map((m) => `<li class="${m.kind}"><time>${esc(m.time)}</time><span>${m.kind !== "observation" ? `<b>${m.kind === "lesson" ? "Learned" : "Realised"}:</b> ` : ""}${esc(m.content)}</span></li>`).join("") || `<li class="muted">No memories yet.</li>`}</ul>
     <h2>Life so far</h2>
     <ul class="feed">${p.events.map((e) => eventRow({ ...e, actorNames: [] })).join("") || `<li class="empty">Nothing yet.</li>`}</ul>`;
+  portrait(document.getElementById("portrait"), p, 5);
 }
 
 // ---------------------------------------------------------------------------
@@ -377,7 +559,8 @@ async function settings() {
 // Router
 
 const routes = [
-  [/^#?\/?$/, "town", town],
+  [/^#?\/?$/, "world", world],
+  [/^#\/town$/, "town", town],
   [/^#\/people$/, "people", people],
   [/^#\/person\/(\d+)$/, "people", (m) => person(m[1])],
   [/^#\/families$/, "families", families],
@@ -392,6 +575,7 @@ async function route() {
   for (const [re, nav, fn] of routes) {
     const m = hash.match(re);
     if (!m) continue;
+    if (nav !== "world") stopWorld();
     current = nav;
     document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("on", a.dataset.nav === nav));
     try {
@@ -413,7 +597,7 @@ await route();
 let lastTop = null;
 setInterval(async () => {
   await refreshHeader();
-  if (current !== "town" || (location.hash || "#/").length > 2) return;
+  if (current !== "town") return;
   const top = await api(`/api/feed?limit=1&types=${FILTERS[townFilter].join(",")}`).catch(() => []);
   const id = top[0]?.id ?? null;
   if (lastTop !== null && id !== lastTop && window.scrollY < 200) town();

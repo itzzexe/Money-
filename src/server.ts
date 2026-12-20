@@ -9,7 +9,8 @@ import { World } from "./sim/world.ts";
 import { seedTown } from "./seed.ts";
 import { ageAt, dayOf, hourOf, lifeStage, stamp } from "./clock.ts";
 import { bondBetween, labelFor } from "./sim/social.ts";
-import type { Agent, Settings } from "./types.ts";
+import type { Agent, FateNudges, Settings } from "./types.ts";
+import { LOTS, MAP_H, MAP_W, PLACES, ROADS } from "./sim/looks.ts";
 import { Studio } from "./studio/studio.ts";
 import { Stripe } from "./studio/stripe.ts";
 import { renderCover } from "./studio/cover.ts";
@@ -51,8 +52,21 @@ function personSummary(a: Agent, tick: number) {
   return {
     id: a.id, name: a.name, gender: a.gender, age, stage: lifeStage(age), occupation: a.occupation, mood: a.mood,
     activity: a.activity, energy: Math.round(a.energy), wealth: Math.round(a.wealth), generation: a.generation,
-    partner: partnerOf(a.id),
+    partner: partnerOf(a.id), appearance: a.appearance, home_id: a.home_id, place: a.place, thought: a.thought,
+    refuses_work: a.refuses_work,
   };
+}
+
+const nudge = (v: unknown): -1 | 0 | 1 => (Number(v) > 0 ? 1 : Number(v) < 0 ? -1 : 0);
+
+function secretView(id: number) {
+  const n = names();
+  return store.secretsOf(id).map((s) => ({
+    id: s.id, kind: s.kind, status: s.status, about: s.about, time: stamp(s.tick),
+    holder: { id: s.holder_id, name: n.get(s.holder_id) ?? "former resident" },
+    other: { id: s.other_id, name: n.get(s.other_id) ?? "former resident" },
+    victim: s.victim_id ? { id: s.victim_id, name: n.get(s.victim_id) ?? "former resident" } : null,
+  }));
 }
 
 const api: Record<string, (req: IncomingMessage, url: URL, body: any) => unknown> = {
@@ -75,6 +89,39 @@ const api: Record<string, (req: IncomingMessage, url: URL, body: any) => unknown
         lastError: brain.lastError || null,
       },
     };
+  },
+  "GET /api/map": () => ({ w: MAP_W, h: MAP_H, places: PLACES, lots: LOTS, roads: ROADS }),
+  "GET /api/world": () => {
+    const tick = store.tick;
+    const n = names();
+    const people = store.agents().map((a) => personSummary(a, tick));
+    const houses = store.houses().map((h) => ({ ...h, residents: people.filter((p) => p.home_id === h.id).map((p) => p.id) }));
+    // The last few conversations, so the map can show who is talking.
+    const talk = store
+      .events(6, undefined, ["conversation"])
+      .filter((e) => tick - e.tick <= 1)
+      .map((e) => {
+        const d = (store.event(e.id)?.detail ?? {}) as { dialogue?: { speaker: string; line: string }[] };
+        return { id: e.id, tick: e.tick, actors: e.actors, lines: (d.dialogue ?? []).map((l) => ({ who: l.speaker, line: l.line })) };
+      });
+    const recent = store.events(12).map((e) => ({ ...e, time: stamp(e.tick), actorNames: e.actors.map((id) => ({ id, name: n.get(id) ?? "someone" })) }));
+    return { tick, time: stamp(tick), hour: hourOf(tick), running: world.running, people, houses, talk, recent };
+  },
+  "POST /api/fate": async (_r, _u, body) => {
+    const targets = (Array.isArray(body?.targets) ? body.targets : []).map(Number).filter((x: number) => Number.isInteger(x) && x > 0);
+    const text = typeof body?.text === "string" ? body.text.trim().replace(/\s+/g, " ") : "";
+    if (targets.length < 1 || targets.length > 2) throw new HttpError(400, "Choose one or two people");
+    if (text.length < 3 || text.length > 400) throw new HttpError(400, "Describe what happens in 3 to 400 characters");
+    const nudges: FateNudges = { money: nudge(body?.nudges?.money), closeness: nudge(body?.nudges?.closeness), mood: nudge(body?.nudges?.mood) };
+    try {
+      return await world.fate(targets, text, nudges);
+    } catch (e) {
+      throw new HttpError(400, e instanceof Error ? e.message : "Fate could not be resolved");
+    }
+  },
+  "GET /api/fates": () => {
+    const n = names();
+    return store.fates(40).map((f) => ({ ...f, time: stamp(f.tick), people: f.targets.map((id) => ({ id, name: n.get(id) ?? "former resident" })) }));
   },
   "GET /api/feed": (_r, url) => {
     const before = Number(url.searchParams.get("before")) || undefined;
@@ -116,6 +163,11 @@ const api: Record<string, (req: IncomingMessage, url: URL, body: any) => unknown
       traits: a.traits, skills: Object.fromEntries(Object.entries(a.skills).map(([k, v]) => [k, Math.round(v)])),
       backstory: a.backstory, values: a.values_text, fears: a.fears, goal: a.goal,
       family: { parents, children },
+      secrets: secretView(id),
+      fates: store.fates(60).filter((f) => f.targets.includes(id)).slice(0, 10).map((f) => ({
+        id: f.id, time: stamp(f.tick), text: f.text, status: f.status, outcome: f.result?.outcome ?? "",
+        reaction: f.result?.reactions.find((r) => r.id === id) ?? null,
+      })),
       relationships,
       memories: store.memories(id, 60).map((m) => ({ ...m, time: stamp(m.tick), about: m.about_id ? n.get(m.about_id) : null })),
       events: store.eventsFor(id, 30).map((e) => ({ ...e, time: stamp(e.tick) })),

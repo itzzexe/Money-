@@ -8,6 +8,8 @@ Nothing is scripted. Each conversation is written by Claude from the two people'
 
 Residents also work at the **studio**, where they make and sell real digital products, and how that work goes feeds back into their lives.
 
+You watch it all from above on a pixel-art map, and you can send things into their lives. They decide what to do about it.
+
 ## Run it
 
 Requires Node.js 22.18 or newer.
@@ -45,6 +47,34 @@ Defaults are sized for a subscription: one town hour per real minute and one con
 - **Memory.** Every conversation leaves each person with a first-person memory and sometimes a lesson. Memories about the other person and recent lessons are fed into later conversations.
 - **Reflection.** Each evening the residents with the most on their minds reflect. Insights become lessons; mood and goals can change.
 - **Learning.** Skills grow through work, school, parents and being taught in conversation.
+- **Homes.** Every founder has a house. Couples move in together when they marry, children live with their parents, and people move out when they decide to (or when a marriage ends). New houses are built on empty lots.
+
+## The world view
+
+The **World** page draws the town in pixel art: houses, the school, studio, library, café, bakery, pub, square, garden, park and river. Every person's looks, clothes and house are generated: skin, hair, outfit and accessories for founders, a blend of both parents for children, and a new wardrobe now and then (a new job, growing up). Nothing is an image file; it is all drawn from data.
+
+People walk the streets to wherever they are: school, work, a café, home. Who is talking shows as a speech bubble. Windows light up in the evening when someone is home and awake. Drag to look around, scroll or use the buttons to zoom, click someone to follow them.
+
+## Fate
+
+Click a person on the map and use **Shape fate** to make something happen to them, alone or together with someone else: a chance meeting, a windfall, a loss, a letter, a storm. You can also choose how it pushes them (money, closer or apart, mood).
+
+They don't know you exist. To them it is chance. Each person decides, true to their character, how to meet it: **embrace** it, **accept** it, **resist** it, **refuse** it, or **defy** it and do the opposite. How much of the push actually lands depends on that choice: all of it if they embrace it, none if they refuse, and the opposite if they defy it. If two people both go along with it, they meet in the next waking hour with what happened on their minds.
+
+A fate always runs, even past the hourly call budget, because you asked for it. It still waits out a usage-limit pause.
+
+## Freedom
+
+You can push events at them, but you don't decide who they are:
+
+- **Private thoughts.** What someone says and what they think are recorded separately. Their latest private thought shows on the map and their profile.
+- **Lies.** Anyone can knowingly lie in a conversation. Lies are kept as secrets and can be found out later.
+- **Affairs.** Adults in a relationship can start a secret affair, if the attraction is real. Affairs can end quietly, be confessed, or be discovered; discovery hurts trust badly and often ends the relationship.
+- **Choices.** In their evening reflection people can quit their job for another one, walk away from the studio (or come back), move out, confess a secret, or change what they value.
+- **Coming of age.** At 18 nobody assigns them a job. They choose their own occupation, values and goal, and whether to leave home.
+- **Moods** shift after every conversation and every fate.
+
+You see everything, including secrets, on each person's profile. Romance, affairs and attraction never involve anyone under 18, and nothing is explicit or graphic.
 
 ## The studio
 

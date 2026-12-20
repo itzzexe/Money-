@@ -27,6 +27,83 @@ export interface Agent {
   generation: number;
   status: "alive";
   activity: string;
+  appearance: Appearance;
+  home_id: number | null;
+  place: string;
+  thought: string; // latest private thought, never said aloud
+  refuses_work: boolean; // has walked away from the studio
+}
+
+export interface Appearance {
+  skin: string;
+  hair: string;
+  hairStyle: number; // 0..5
+  top: string;
+  bottom: string;
+  shoes: string;
+  accessory: "none" | "glasses" | "hat" | "scarf" | "beard" | "earrings" | "bow";
+  build: number; // 0 slim, 1 average, 2 broad
+}
+
+export interface HouseStyle {
+  wall: string;
+  roof: string;
+  door: string;
+  roofShape: "gable" | "flat" | "hip";
+  windows: number; // 1..3
+  chimney: boolean;
+  garden: boolean;
+}
+
+export interface House {
+  id: number;
+  lot: number;
+  style: HouseStyle;
+  built_tick: number;
+}
+
+export interface Secret {
+  id: number;
+  kind: "affair" | "lie";
+  holder_id: number; // who keeps it
+  other_id: number; // affair partner, or the person who was lied to
+  victim_id: number | null; // who would be hurt if it came out
+  about: string;
+  tick: number;
+  status: "hidden" | "confessed" | "discovered" | "over";
+  revealed_tick: number | null;
+}
+
+export type FateStance = "embrace" | "accept" | "resist" | "refuse" | "defy";
+
+export interface FateNudges {
+  money: -1 | 0 | 1;
+  closeness: -1 | 0 | 1; // between the two people, if there are two
+  mood: -1 | 0 | 1;
+}
+
+export interface FateReaction {
+  id: number;
+  stance: FateStance;
+  inner: string;
+  action: string;
+  memory: string;
+  mood: string;
+}
+
+export interface FateResult {
+  outcome: string;
+  reactions: FateReaction[];
+}
+
+export interface Fate {
+  id: number;
+  tick: number;
+  targets: number[];
+  text: string;
+  nudges: FateNudges;
+  status: "pending" | "resolved" | "failed";
+  result: FateResult | null;
 }
 
 export interface Relationship {
@@ -75,7 +152,10 @@ export type Milestone =
   | "start_dating"
   | "break_up"
   | "get_married"
-  | "decide_to_have_child";
+  | "decide_to_have_child"
+  | "start_affair"
+  | "end_affair"
+  | "confess";
 
 export interface Feelings {
   affinity: number;
@@ -94,12 +174,31 @@ export interface ConversationResult {
   b_feels: Feelings;
   milestone: Milestone;
   skill_shared: SkillName | "none";
+  a_inner: string;
+  b_inner: string;
+  a_mood: string;
+  b_mood: string;
+  lie: { by: "A" | "B"; about: string } | null;
 }
+
+export type LifeChoice = "none" | "change_occupation" | "stop_studio_work" | "return_to_studio_work" | "move_out" | "confess_secret";
 
 export interface ReflectionResult {
   insights: string[];
   mood: string;
   goal: string;
+  inner: string;
+  values: string;
+  choice: LifeChoice;
+  choice_detail: string;
+}
+
+export interface ComingOfAge {
+  occupation: string;
+  values: string;
+  goal: string;
+  move_out: boolean;
+  inner: string;
 }
 
 export interface ChildProfile {

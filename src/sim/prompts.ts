@@ -1,5 +1,8 @@
 import type { Task } from "../engine/brain.ts";
-import type { Agent, ChildProfile, ConversationResult, Feelings, Gender, Milestone, ReflectionResult, Relationship } from "../types.ts";
+import type {
+  Agent, ChildProfile, ComingOfAge, ConversationResult, FateNudges, FateReaction, FateResult, FateStance, Feelings, Gender,
+  LifeChoice, Milestone, ReflectionResult, Relationship,
+} from "../types.ts";
 import { SKILLS } from "../types.ts";
 
 export interface Side {
@@ -10,6 +13,7 @@ export interface Side {
   memoriesAbout: string[];
   lessons: string[];
   partnerName: string | null;
+  secrets: string[]; // what this person is hiding right now
 }
 
 export interface ConversationInput {
@@ -44,20 +48,34 @@ function describe(s: Side): string {
     `Feelings toward the other person: affinity ${Math.round(s.rel.affinity)} (-100..100), trust ${Math.round(s.rel.trust)}/100, attraction ${Math.round(s.rel.attraction)}/100. Sees them as: ${s.label}.`,
     `What they remember about the other person: ${s.memoriesAbout.length ? s.memoriesAbout.map((m) => `"${m}"`).join(" ") : "nothing specific yet"}`,
     `Things they have learned about life: ${s.lessons.length ? s.lessons.map((m) => `"${m}"`).join(" ") : "nothing written down yet"}`,
+    `Last private thought: ${s.agent.thought || "none recorded"}`,
+    `Secrets they are keeping: ${s.secrets.length ? s.secrets.map((m) => `"${m}"`).join(" ") : "none"}`,
   ].join("\n");
 }
 
 const CONVERSATION_SYSTEM = `You write moments from the life of the residents of Agentville, a small town that runs on its own.
-Each moment is one conversation between two people. It must follow from who they are: their personality numbers, history, memories of each other, mood and current feelings.
-People here are real and varied. They can joke, disagree, misread each other, hold grudges, apologise, comfort, flirt, teach, envy and forgive. Low-agreeableness or high-neuroticism people get prickly; strangers are polite but guarded. Do not make everyone nice. Do not resolve every tension.
-Write natural, specific dialogue. No speeches, no therapy-speak, no platitudes. Keep romance and conflict non-explicit and non-graphic.
+Each moment is one conversation between two people. It must follow from who they are: their personality numbers, history, memories of each other, mood, secrets and current feelings.
+People here are free and fully human. Nobody steers them. They can joke, disagree, misread each other, hold grudges, apologise, comfort, flirt, teach, envy and forgive. They can also lie, flatter, hide things, be petty, say one thing and think another, change their minds, and act against their own interests. Low-agreeableness or high-neuroticism people get prickly; strangers are polite but guarded. Do not make everyone nice. Do not resolve every tension. Do not punish or reward anyone to make a point.
+What someone says and what they privately think can differ; record the private thought separately.
+Write natural, specific dialogue. No speeches, no therapy-speak, no platitudes. Keep romance, betrayal and conflict non-explicit and non-graphic. Nobody under 18 is ever part of romance or attraction.
 Feelings change gradually. Most conversations move numbers by only a few points; only a truly significant moment moves them by 10 or more.
 Reply with a single JSON object and nothing else.`;
+
+const MILESTONE_NOTES: Record<Milestone, string> = {
+  none: "",
+  start_dating: "start_dating: they become a couple",
+  break_up: "break_up: they end their relationship",
+  get_married: "get_married: they marry",
+  decide_to_have_child: "decide_to_have_child: they decide to have a baby",
+  start_affair: "start_affair: they begin a secret affair, betraying a partner",
+  end_affair: "end_affair: they end their secret affair",
+  confess: "confess: A confesses a secret to B, who was hurt by it",
+};
 
 export function conversationTask(input: ConversationInput): Task<ConversationResult> {
   const { a, b } = input;
   const milestoneText = input.milestones.length
-    ? `Milestones that would be believable right now if the conversation naturally leads there (otherwise "none"): ${input.milestones.join(", ")}. Choose one only if it truly fits this moment; most conversations have none.`
+    ? `Milestones that would be believable right now if the conversation naturally leads there (otherwise "none"): ${input.milestones.map((m) => MILESTONE_NOTES[m]).join("; ")}. Choose one only if it truly fits this moment and these people; most conversations have none.`
     : `No milestones are available; use "none".`;
   const prompt = `Place: ${input.place}. Time: ${input.timeOfDay}.
 Recent news around town: ${input.townNews.length ? input.townNews.join(" | ") : "a quiet stretch"}
@@ -78,7 +96,12 @@ Return JSON with exactly these keys:
   "a_feels": {"affinity": -15..15, "trust": -15..15, "attraction": -15..15, "memory": "what A will remember, first person, one sentence", "importance": 1..10, "lesson": "a general lesson A takes away, or empty string"},
   "b_feels": { same keys for B },
   "milestone": "none" or one of the listed milestones,
-  "skill_shared": "none" or the skill one of them taught the other (${SKILLS.join(", ")})
+  "skill_shared": "none" or the skill one of them taught the other (${SKILLS.join(", ")}),
+  "a_inner": "what A privately thinks but did not say, first person, one sentence",
+  "b_inner": "same for B",
+  "a_mood": "A's mood afterwards, one or two words",
+  "b_mood": "B's mood afterwards, one or two words",
+  "lie": null, or {"by": "A" or "B", "about": "what they lied about, one short sentence"} if one of them knowingly lied
 }`;
 
   return {
@@ -113,6 +136,8 @@ export function validateConversation(raw: unknown, allowed: Milestone[]): Conver
   if (dialogue.length < 2) throw new Error("conversation had no usable dialogue");
   const milestone = (allowed as string[]).includes(r.milestone as string) ? (r.milestone as Milestone) : "none";
   const skill = (SKILLS as readonly string[]).includes(r.skill_shared as string) ? (r.skill_shared as ConversationResult["skill_shared"]) : "none";
+  const lieRaw = (r.lie ?? null) as Record<string, unknown> | null;
+  const lie = lieRaw && (lieRaw.by === "A" || lieRaw.by === "B") && str(lieRaw.about) ? { by: lieRaw.by as "A" | "B", about: str(lieRaw.about, 200) } : null;
   return {
     setting: str(r.setting, 200),
     dialogue,
@@ -121,6 +146,11 @@ export function validateConversation(raw: unknown, allowed: Milestone[]): Conver
     b_feels: validateFeelings(r.b_feels),
     milestone,
     skill_shared: skill,
+    a_inner: str(r.a_inner, 280),
+    b_inner: str(r.b_inner, 280),
+    a_mood: str(r.a_mood, 40),
+    b_mood: str(r.b_mood, 40),
+    lie,
   };
 }
 
@@ -178,8 +208,16 @@ function mockConversation(input: ConversationInput): ConversationResult {
     };
   };
   let milestone: Milestone = "none";
-  if (friendly && input.milestones.length && Math.random() < 0.3) milestone = pick(input.milestones.filter((m) => m !== "break_up")) ?? "none";
+  const warm = input.milestones.filter((m) => m !== "break_up" && m !== "end_affair" && m !== "start_affair" && m !== "confess");
+  if (friendly && warm.length && Math.random() < 0.3) milestone = pick(warm);
+  // Temptation: the less agreeable and conscientious, the likelier.
+  const loose = (200 - a.agent.traits.conscientiousness - a.agent.traits.agreeableness) / 200;
+  if (friendly && input.milestones.includes("start_affair") && Math.random() < 0.04 * loose) milestone = "start_affair";
+  if (input.milestones.includes("confess") && Math.random() < 0.15 * (a.agent.traits.agreeableness / 100)) milestone = "confess";
+  if (!friendly && input.milestones.includes("end_affair") && Math.random() < 0.4) milestone = "end_affair";
   if (!friendly && input.milestones.includes("break_up") && Math.random() < 0.3) milestone = "break_up";
+  const liar = (s: Side) => Math.random() < 0.012 * (1 - s.agent.traits.agreeableness / 120) * (1 + s.agent.traits.neuroticism / 100);
+  const lie = liar(a) ? { by: "A" as const, about: pick(LIES) } : liar(b) ? { by: "B" as const, about: pick(LIES) } : null;
   return {
     setting: `${input.place}, ${input.timeOfDay}`,
     dialogue,
@@ -188,11 +226,23 @@ function mockConversation(input: ConversationInput): ConversationResult {
     b_feels: feel(b),
     milestone,
     skill_shared: friendly && Math.random() < 0.2 ? pick(SKILLS) : "none",
+    a_inner: friendly ? pick(INNER_WARM) : pick(INNER_COLD),
+    b_inner: friendly ? pick(INNER_WARM) : pick(INNER_COLD),
+    a_mood: friendly ? pick(["cheerful", "warm", "light"]) : pick(["annoyed", "stung", "sour"]),
+    b_mood: friendly ? pick(["content", "amused", "easy"]) : pick(["irritated", "hurt", "cold"]),
+    lie,
   };
 }
 
+const LIES = [
+  "said they were busy last night when they were not", "claimed they had finished the work", "pretended to like the gift",
+  "said they had never met someone they had", "hid how much money they owe", "said the rumour was not about them",
+];
+const INNER_WARM = ["I could get used to this.", "I wonder if they talk about me like this to others.", "That was easier than I expected.", "I didn't tell them the whole story."];
+const INNER_COLD = ["Why do I even bother.", "They have no idea what I am dealing with.", "I'll remember this.", "Maybe I was the one in the wrong. Not saying it, though."];
+
 // ---------------------------------------------------------------------------
-// Daily reflection
+// Daily reflection: where people take their lives into their own hands.
 
 export interface ReflectionInput {
   agent: Agent;
@@ -200,11 +250,23 @@ export interface ReflectionInput {
   recent: string[];
   lessons: string[];
   relationships: string[];
+  secrets: string[];
+  fates: string[]; // things that happened to them lately that they did not choose
+  choices: LifeChoice[];
 }
+
+const CHOICE_NOTES: Record<LifeChoice, string> = {
+  none: "none: carry on as they are",
+  change_occupation: "change_occupation: quit and do something else (put the new occupation in choice_detail)",
+  stop_studio_work: "stop_studio_work: refuse to work on the town studio's products any more",
+  return_to_studio_work: "return_to_studio_work: go back to working on the studio's products",
+  move_out: "move_out: leave the house they live in for a place of their own",
+  confess_secret: "confess_secret: decide to come clean about a secret (put which one in choice_detail)",
+};
 
 const REFLECTION_SYSTEM = `You are the inner voice of a resident of Agentville at the end of their day.
 Look at what happened to them recently and draw honest conclusions in their own voice. Insights should be specific to their life and people, not generic self-help.
-People change slowly. Keep their goal unless something they lived through gives them a real reason to change it.
+They are free. Nobody decides for them who they become. They may keep going, change course, rebel against what is expected of them or against what life keeps throwing at them, rationalise, or stay stuck. Their values can shift when life gives them reason. Most days change nothing big.
 Reply with a single JSON object and nothing else.`;
 
 export function reflectionTask(input: ReflectionInput): Task<ReflectionResult> {
@@ -215,47 +277,244 @@ Values: ${a.values_text}
 Fears: ${a.fears}
 Current goal: ${a.goal}
 Current mood: ${a.mood}
+Last private thought: ${a.thought || "none"}
 
 What happened recently (most important first):
 ${input.recent.map((m) => `- ${m}`).join("\n") || "- nothing much"}
 
+Things that happened to them lately that they did not choose:
+${input.fates.map((m) => `- ${m}`).join("\n") || "- none"}
+
 People in their life:
 ${input.relationships.map((r) => `- ${r}`).join("\n") || "- nobody close yet"}
 
+Secrets they are keeping:
+${input.secrets.map((m) => `- ${m}`).join("\n") || "- none"}
+
 Earlier lessons:
 ${input.lessons.map((m) => `- ${m}`).join("\n") || "- none"}
+
+Big choices open to them tonight (most nights the answer is "none"):
+${input.choices.map((c) => `- ${CHOICE_NOTES[c]}`).join("\n")}
 
 Return JSON:
 {
   "insights": ["1 to 3 first-person insights about their life, people or work"],
   "mood": "one or two words",
-  "goal": "their goal going forward, one sentence"
+  "goal": "their goal going forward, one sentence",
+  "inner": "their most private thought tonight, first person, one sentence",
+  "values": "their values now, one sentence (same as before unless something changed them)",
+  "choice": one of the choices above,
+  "choice_detail": "details for the choice, or empty string"
 }`;
   return {
     purpose: "reflection",
     tier: "deep",
     system: REFLECTION_SYSTEM,
     prompt,
-    mock: () => ({
-      insights: [
-        pick([
-          "I spend more time worrying about people than talking to them.",
-          "The people I argue with most are the ones I care what they think of me.",
-          "I'm better when I have something to build.",
-          "I should say thank you more often.",
-        ]),
-      ],
-      mood: pick(["calm", "hopeful", "tired", "restless", "content", "irritable"]),
-      goal: a.goal,
-    }),
+    mock: () => {
+      const restless = (a.traits.openness + a.traits.neuroticism - a.traits.conscientiousness) / 100;
+      let choice: LifeChoice = "none";
+      if (Math.random() < 0.04 * Math.max(0, restless)) choice = pick(input.choices.filter((c) => c !== "none" && c !== "confess_secret")) ?? "none";
+      if (input.choices.includes("confess_secret") && Math.random() < 0.08 * (a.traits.agreeableness / 100)) choice = "confess_secret";
+      return {
+        insights: [
+          pick([
+            "I spend more time worrying about people than talking to them.",
+            "The people I argue with most are the ones I care what they think of me.",
+            "I'm better when I have something to build.",
+            "I should say thank you more often.",
+            "Nobody is going to hand me the life I want.",
+          ]),
+        ],
+        mood: pick(["calm", "hopeful", "tired", "restless", "content", "irritable"]),
+        goal: a.goal,
+        inner: pick(["I'm not sure I'm who they think I am.", "Tomorrow I'll do better. Probably.", "Something has to change.", "I'm fine. I think."]),
+        values: a.values_text,
+        choice,
+        choice_detail: choice === "change_occupation" ? pick(["gardener", "baker", "café owner", "painter", "carpenter", "musician"]) : "",
+      };
+    },
     validate: (raw) => {
       const r = (raw ?? {}) as Record<string, unknown>;
       const insights = (Array.isArray(r.insights) ? r.insights : []).map((x) => str(x, 280)).filter(Boolean).slice(0, 3);
       if (!insights.length) throw new Error("reflection had no insights");
-      return { insights, mood: str(r.mood, 40) || a.mood, goal: str(r.goal, 240) || a.goal };
+      const choice = (input.choices as string[]).includes(r.choice as string) ? (r.choice as LifeChoice) : "none";
+      return {
+        insights,
+        mood: str(r.mood, 40) || a.mood,
+        goal: str(r.goal, 240) || a.goal,
+        inner: str(r.inner, 280),
+        values: str(r.values, 240) || a.values_text,
+        choice,
+        choice_detail: str(r.choice_detail, 60),
+      };
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Coming of age: at 18 they choose their own path.
+
+export function comingOfAgeTask(a: Agent, parents: string[], experiences: string[]): Task<ComingOfAge> {
+  const best = SKILLS.reduce((x, y) => (a.skills[y] > a.skills[x] ? y : x));
+  return {
+    purpose: "coming of age",
+    tier: "chat",
+    system: `You are the inner voice of a young person in Agentville on their eighteenth birthday. Nobody decides for them. They may follow their parents, rebel against them, chase a passion, or have no idea yet. Reply with a single JSON object and nothing else.`,
+    prompt: `Name: ${a.name}. Parents: ${parents.join(" and ") || "unknown"}.
+Personality: ${JSON.stringify(a.traits)}
+Skills (0-100): ${JSON.stringify(Object.fromEntries(Object.entries(a.skills).map(([k, v]) => [k, Math.round(v)])))}
+What growing up was like:
+${experiences.map((m) => `- ${m}`).join("\n") || "- a quiet childhood"}
+
+Return JSON:
+{
+  "occupation": "what they will do for work now, a few words (any job at all, or \"undecided\")",
+  "values": "what they care about, one sentence",
+  "goal": "their goal, one sentence",
+  "move_out": true or false,
+  "inner": "their private thought today, first person, one sentence"
+}`,
+    mock: () => ({
+      occupation: Math.random() < 0.15 ? pick(["gardener", "baker", "musician", "carpenter"]) : ({ research: "researcher", writing: "writer", design: "designer", sales: "salesperson", analysis: "analyst", empathy: "community organiser" } as const)[best],
+      values: pick(["Doing things my own way.", "Looking after the people I love.", "Being good at something real.", "Never being bored."]),
+      goal: pick(["Prove I can stand on my own.", "Find out what I am actually good at.", "Get out from under my parents' shadow."]),
+      move_out: Math.random() < 0.5,
+      inner: pick(["Everyone expects something from me. I haven't decided what I expect.", "Finally.", "I'm scared and I won't say it."]),
+    }),
+    validate: (raw) => {
+      const r = (raw ?? {}) as Record<string, unknown>;
+      const occupation = str(r.occupation, 40).toLowerCase().replace(/[^a-z' -]/g, "").trim();
+      if (!occupation) throw new Error("no occupation");
+      return {
+        occupation: occupation === "undecided" ? "" : occupation,
+        values: str(r.values, 240) || "Still working it out.",
+        goal: str(r.goal, 240) || "Find my way.",
+        move_out: r.move_out === true,
+        inner: str(r.inner, 280),
+      };
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Fate: the observer sends something into their lives. They decide what to do with it.
+
+export interface FateTarget {
+  agent: Agent;
+  age: number;
+  partnerName: string | null;
+  feelingsToOther: string | null; // when there are two people
+  memories: string[];
+}
+
+export interface FateInput {
+  targets: FateTarget[];
+  text: string;
+  nudges: FateNudges;
+}
+
+const STANCES: FateStance[] = ["embrace", "accept", "resist", "refuse", "defy"];
+
+const FATE_SYSTEM = `Something has just happened in the lives of one or two residents of Agentville that they did not choose: a coincidence, a turn of luck, what some would call fate.
+They are free people. Each one decides, true to their personality, history and mood, how to meet it:
+- embrace: lean into it
+- accept: go along with it
+- resist: push back and try to change how it turns out
+- refuse: reject it outright and carry on as before
+- defy: deliberately do the opposite of what it seems to push them toward
+Do not make them accept just because it happened. Stubborn, proud or contrary people push back; anxious people may refuse; open, easygoing people may embrace.
+If the event would involve anyone under 18 in romance or anything sexual, or asks for anything graphic, they refuse it and nothing of the sort happens.
+Keep everything non-explicit. Reply with a single JSON object and nothing else.`;
+
+export function fateTask(input: FateInput): Task<FateResult> {
+  const people = input.targets
+    .map((t, i) => {
+      const a = t.agent;
+      return `PERSON ${i + 1} (id ${a.id})
+Name: ${a.name} (${a.gender}, age ${t.age}), ${a.occupation || "no occupation"}
+Personality (0-100): ${JSON.stringify(a.traits)}
+Values: ${a.values_text}. Fears: ${a.fears}. Goal: ${a.goal}. Mood: ${a.mood}.
+Partner: ${t.partnerName ?? "none"}
+${t.feelingsToOther ? `Feelings toward the other person: ${t.feelingsToOther}\n` : ""}Recent memories: ${t.memories.map((m) => `"${m}"`).join(" ") || "nothing notable"}`;
+    })
+    .join("\n\n");
+  const pushes = [
+    input.nudges.money ? `it ${input.nudges.money > 0 ? "brings money their way" : "costs them money"}` : "",
+    input.nudges.closeness && input.targets.length === 2 ? `it ${input.nudges.closeness > 0 ? "pushes the two of them together" : "drives the two of them apart"}` : "",
+    input.nudges.mood ? `it ${input.nudges.mood > 0 ? "could lift their spirits" : "weighs on them"}` : "",
+  ].filter(Boolean);
+  return {
+    purpose: "fate",
+    tier: "deep",
+    system: FATE_SYSTEM,
+    prompt: `What happens: ${input.text}
+${pushes.length ? `How it pushes them: ${pushes.join("; ")}.` : ""}
+
+${people}
+
+Return JSON:
+{
+  "outcome": "two or three sentences, in third person, on what actually happens once they have reacted",
+  "reactions": [
+    {"id": person id, "stance": "embrace" | "accept" | "resist" | "refuse" | "defy", "inner": "their private thought, first person", "action": "what they do about it, one sentence in third person", "memory": "what they will remember, first person, one sentence", "mood": "one or two words"}
+  ]
+}`,
+    mock: () => mockFate(input),
+    validate: (raw) => validateFate(raw, input),
+  };
+}
+
+export function validateFate(raw: unknown, input: FateInput): FateResult {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const list = Array.isArray(r.reactions) ? (r.reactions as Record<string, unknown>[]) : [];
+  const reactions: FateReaction[] = input.targets.map((t, i) => {
+    const x = list.find((y) => Number(y?.id) === t.agent.id) ?? list[i] ?? {};
+    const stance = (STANCES as string[]).includes(x.stance as string) ? (x.stance as FateStance) : "accept";
+    return {
+      id: t.agent.id,
+      stance,
+      inner: str(x.inner, 280),
+      action: str(x.action, 280),
+      memory: str(x.memory, 280) || `Something strange happened: ${input.text.slice(0, 120)}`,
+      mood: str(x.mood, 40) || t.agent.mood,
+    };
+  });
+  const outcome = str(r.outcome, 600);
+  if (!outcome) throw new Error("fate had no outcome");
+  return { outcome, reactions };
+}
+
+function mockFate(input: FateInput): FateResult {
+  const reactions = input.targets.map((t) => {
+    const tr = t.agent.traits;
+    const contrary = (100 - tr.agreeableness + tr.openness * 0.3 + (100 - tr.conscientiousness) * 0.3) / 160;
+    const roll = Math.random() + contrary * 0.5 - 0.25;
+    const stance: FateStance = roll > 0.95 ? "defy" : roll > 0.8 ? "refuse" : roll > 0.6 ? "resist" : roll > 0.25 ? "accept" : "embrace";
+    const first = firstName(t.agent);
+    const action: Record<FateStance, string> = {
+      embrace: `${first} throws themself into it.`,
+      accept: `${first} shrugs and goes along with it.`,
+      resist: `${first} tries to steer things another way.`,
+      refuse: `${first} wants nothing to do with it.`,
+      defy: `${first} does the exact opposite, out of spite.`,
+    };
+    return {
+      id: t.agent.id,
+      stance,
+      inner: stance === "defy" || stance === "refuse" ? "Nobody tells me how my life goes." : "Maybe this is meant to be.",
+      action: action[stance],
+      memory: `${input.text.slice(0, 140)} I ${stance === "embrace" || stance === "accept" ? "went with it" : "pushed back"}.`,
+      mood: stance === "embrace" ? "excited" : stance === "accept" ? "curious" : "defiant",
+    };
+  });
+  const names = input.targets.map((t) => firstName(t.agent)).join(" and ");
+  return { outcome: `${input.text} ${names} ${reactions.every((r) => r.stance === "embrace" || r.stance === "accept") ? "let it happen." : "did not simply let it happen."}`, reactions };
+}
+
+/** How much of a fate's push actually lands, given how someone met it. */
+export const STANCE_WEIGHT: Record<FateStance, number> = { embrace: 1, accept: 0.7, resist: 0.3, refuse: 0, defy: -0.5 };
 
 // ---------------------------------------------------------------------------
 // Naming a newborn

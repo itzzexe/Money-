@@ -1,10 +1,12 @@
 import type { Store } from "../db.ts";
 import type { Brain } from "../engine/brain.ts";
-import type { Agent, Bond, ConversationResult, Gender, Milestone, Relationship, Skills } from "../types.ts";
+import type { Agent, Bond, ConversationResult, FateNudges, FateResult, Gender, LifeChoice, Milestone, Relationship, Secret, Skills } from "../types.ts";
 import { SKILLS } from "../types.ts";
 import { TICKS_PER_YEAR, HOURS_PER_DAY, ageAt, dayOf, hourOf, lifeStage } from "../clock.ts";
-import { conversationTask, namingTask, reflectionTask, type Side } from "./prompts.ts";
-import { OCCUPATION_FOR_SKILL, bondBetween, clampNum, labelFor, skillForOccupation, standing, turningPoint } from "./social.ts";
+import { STANCE_WEIGHT, comingOfAgeTask, conversationTask, fateTask, namingTask, reflectionTask, type FateTarget, type Side } from "./prompts.ts";
+import { LEISURE, PLACES, inheritAppearance, newWardrobe, placeKey, workplaceFor } from "./looks.ts";
+import { moveOut } from "./homes.ts";
+import { bondBetween, clampNum, labelFor, skillForOccupation, standing, turningPoint } from "./social.ts";
 
 const DAY = HOURS_PER_DAY;
 const firstName = (a: Agent) => a.name.split(" ")[0]!;
@@ -29,6 +31,7 @@ export class World {
   private announcedPause = 0;
   /** Extra work run every tick after conversations (for example the studio). */
   jobs: ((tick: number) => Promise<void>)[] = [];
+  private comingOfAgeQueue: number[] = [];
 
   private store: Store;
   private brain: Brain;
@@ -72,6 +75,7 @@ export class World {
         this.routine(tick);
         if (hour === 0) this.dailyUpkeep(tick);
       });
+      await this.comingOfAge(tick);
       await this.births(tick);
       if (hour >= 7 && hour <= 22) await this.socialise(tick);
       for (const job of this.jobs) await job(tick).catch((e) => console.error("job failed:", e));
@@ -94,11 +98,14 @@ export class World {
       const asleep = hour < 7 || hour >= 23 || (stage === "baby" && hour % 4 === 0);
       if (asleep) {
         patch.activity = "asleep";
+        patch.place = "home";
         patch.energy = clampNum(a.energy + 7, 0, 100);
       } else if (stage === "baby") {
         patch.activity = "at home with family";
+        patch.place = "home";
       } else if ((stage === "child" || stage === "teen") && hour >= 9 && hour < 15) {
         patch.activity = "at school";
+        patch.place = "school";
         const s = { ...a.skills };
         const k = SKILLS[Math.floor(Math.random() * SKILLS.length)]!;
         s[k] = clampNum(s[k] + 0.15, 0, 100);
@@ -107,6 +114,7 @@ export class World {
       } else if (stage === "adult" && a.occupation && hour >= 9 && hour < 17) {
         const skill = skillForOccupation(a.occupation);
         patch.activity = `working as ${/^[aeiou]/i.test(a.occupation) ? "an" : "a"} ${a.occupation}`;
+        patch.place = workplaceFor(a.occupation);
         if (skill) {
           const s = { ...a.skills };
           s[skill] = clampNum(s[skill] + 0.04 * (1 - s[skill] / 120), 0, 100);
@@ -115,11 +123,23 @@ export class World {
         }
         patch.energy = clampNum(a.energy - 3, 0, 100);
       } else {
-        patch.activity = "free time";
+        patch.place = this.wander(a, stage, hour);
+        patch.activity = patch.place === "home" ? "at home" : `at the ${PLACES.find((p) => p.key === patch.place)?.name.toLowerCase() ?? "square"}`;
         patch.energy = clampNum(a.energy - 1.5, 0, 100);
       }
       this.store.updateAgent(a.id, patch);
     }
+  }
+
+  /** Where someone spends their free hour. They tend to stay put, and drift home at night. */
+  private wander(a: Agent, stage: string, hour: number): string {
+    const here = a.place;
+    if (here && here !== "home" && Math.random() < 0.55) return here;
+    const homeBias = hour >= 21 ? 0.7 : 0.25 + (100 - a.traits.extraversion) / 400;
+    if (Math.random() < homeBias) return "home";
+    const young = stage === "child" || stage === "teen";
+    const options = LEISURE.filter((p) => !(young && p === "pub") && !(p === "pub" && hour < 17) && !(p === "library" && hour >= 20));
+    return options[Math.floor(Math.random() * options.length)]!;
   }
 
   private dailyUpkeep(tick: number): void {
@@ -149,19 +169,202 @@ export class World {
         if (age === 13) {
           this.store.addEvent(tick, "milestone", [a.id], `${a.name} turned 13 and is now a teenager.`);
         } else if (age === 18) {
-          const best = SKILLS.reduce((x, y) => (a.skills[y] > a.skills[x] ? y : x));
-          const occupation = OCCUPATION_FOR_SKILL[best];
-          this.store.updateAgent(a.id, { occupation, goal: `Make a name for myself as ${/^[aeiou]/i.test(occupation) ? "an" : "a"} ${occupation}.` });
-          this.store.addEvent(tick, "milestone", [a.id], `${a.name} came of age and started work as ${/^[aeiou]/i.test(occupation) ? "an" : "a"} ${occupation}.`);
+          this.comingOfAgeQueue.push(a.id);
         } else if (age >= 18) {
           this.store.addEvent(tick, "birthday", [a.id], `${a.name} turned ${age}.`);
         }
       }
     }
+    // Now and then a grown-up changes their style.
+    for (const a of agents) {
+      const age = ageAt(a.born_tick, tick);
+      if ((age >= 16 && Math.random() < 0.02) || (age === 13 && ageAt(a.born_tick, tick - DAY) === 12)) {
+        this.store.updateAgent(a.id, { appearance: newWardrobe(a.appearance, a.gender, age) });
+      }
+    }
+    this.uncoverSecrets(tick);
     // Friendships that are not tended fade slowly.
     this.store.db
       .prepare("UPDATE relationships SET affinity = affinity * 0.985 WHERE kin = '' AND last_tick < ?")
       .run(tick - 5 * DAY);
+  }
+
+  /** At 18 they decide for themselves what to do with their lives. */
+  private async comingOfAge(tick: number): Promise<void> {
+    while (this.comingOfAgeQueue.length) {
+      const a = this.store.agent(this.comingOfAgeQueue.shift()!);
+      if (!a) continue;
+      const parents = [a.parent_a, a.parent_b].map((id) => (id ? this.store.agent(id)?.name : undefined)).filter((n): n is string => !!n);
+      const task = comingOfAgeTask(a, parents, this.store.memories(a.id, 8).map((m) => m.content));
+      const out = (await this.brain.run(task)) ?? task.validate(task.mock());
+      this.store.tx(() => {
+        const followed = parents.some((p) => {
+          const parent = this.store.agents().find((x) => x.name === p);
+          return parent && parent.occupation === out.occupation;
+        });
+        this.store.updateAgent(a.id, {
+          occupation: out.occupation, values_text: out.values, goal: out.goal, thought: out.inner,
+          appearance: newWardrobe(a.appearance, a.gender, 18),
+        });
+        const job = out.occupation ? `chose to become ${/^[aeiou]/i.test(out.occupation) ? "an" : "a"} ${out.occupation}${followed ? ", like a parent" : ""}` : "has no idea yet what to do with life";
+        this.store.addEvent(tick, "milestone", [a.id], `${a.name} came of age and ${job}.`);
+        this.store.addMemory({ agent_id: a.id, tick, kind: "observation", content: `I turned 18. ${out.inner}`, importance: 8, about_id: null });
+        if (out.move_out && moveOut(this.store, a.id, tick)) {
+          this.store.addEvent(tick, "choice", [a.id], `${a.name} moved out of the family home.`);
+        }
+      });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Secrets: lies and affairs, and the day they come out.
+
+  private hiddenAffair(a: number, b: number): Secret | undefined {
+    return this.store
+      .secrets("hidden")
+      .find((s) => s.kind === "affair" && ((s.holder_id === a && s.other_id === b) || (s.holder_id === b && s.other_id === a)));
+  }
+
+  private inAffair(id: number): boolean {
+    return this.store.secrets("hidden").some((s) => s.kind === "affair" && (s.holder_id === id || s.other_id === id));
+  }
+
+  private secretLines(id: number): string[] {
+    const name = (x: number | null) => (x ? (this.store.agent(x)?.name ?? "someone") : "someone");
+    return this.store
+      .secretsOf(id)
+      .filter((s) => s.holder_id === id && s.status === "hidden")
+      .slice(0, 4)
+      .map((s) => (s.kind === "affair" ? `I am secretly seeing ${name(s.other_id)} behind ${name(s.victim_id)}'s back.` : `I lied to ${name(s.other_id)}: I ${s.about}.`));
+  }
+
+  /** A secret comes out, either because they confessed or because someone found out. */
+  private reveal(tick: number, s: Secret, how: "confessed" | "discovered"): void {
+    const holder = this.store.agent(s.holder_id);
+    const victim = s.victim_id ? this.store.agent(s.victim_id) : undefined;
+    const other = this.store.agent(s.other_id);
+    if (!holder || !victim) {
+      this.store.updateSecret(s.id, { status: "over" });
+      return;
+    }
+    this.store.updateSecret(s.id, { status: how, revealed_tick: tick });
+    const soft = how === "confessed" ? 0.6 : 1;
+    const hurt = (from: number, to: number, aff: number, trust: number) => {
+      const r = this.store.rel(from, to);
+      this.store.saveRel({ ...r, affinity: clampNum(r.affinity - aff * soft, -100, 100), trust: clampNum(r.trust - trust * soft, 0, 100), last_tick: tick });
+    };
+    const h = firstName(holder);
+    const v = firstName(victim);
+    if (s.kind === "affair") {
+      hurt(victim.id, holder.id, 35, 50);
+      if (other && other.id !== victim.id) hurt(victim.id, other.id, 25, 30);
+      this.store.addMemory({ agent_id: victim.id, tick, kind: "observation", content: how === "confessed" ? `${h} told me they have been seeing ${other ? firstName(other) : "someone"} behind my back.` : `I found out ${h} has been seeing ${other ? firstName(other) : "someone"} behind my back.`, importance: 10, about_id: holder.id });
+      this.store.addMemory({ agent_id: holder.id, tick, kind: "observation", content: how === "confessed" ? `I told ${v} the truth about ${other ? firstName(other) : "it"}.` : `${v} found out about ${other ? firstName(other) : "us"}.`, importance: 10, about_id: victim.id });
+      this.store.updateAgent(victim.id, { mood: "betrayed" });
+      this.store.addEvent(tick, how === "confessed" ? "confession" : "betrayal", [holder.id, victim.id, ...(other ? [other.id] : [])],
+        how === "confessed" ? `${h} confessed to ${v} about the affair with ${other ? firstName(other) : "someone"}.` : `${v} found out that ${h} has been having an affair with ${other ? firstName(other) : "someone"}.`);
+    } else {
+      hurt(victim.id, holder.id, 10, 20);
+      this.store.addMemory({ agent_id: victim.id, tick, kind: "observation", content: `${h} lied to me: they ${s.about}.`, importance: 7, about_id: holder.id });
+      this.store.addEvent(tick, how === "confessed" ? "confession" : "exposed", [holder.id, victim.id],
+        how === "confessed" ? `${h} admitted to ${v} that they ${s.about}.` : `${v} caught ${h} in a lie: ${h} ${s.about}.`);
+    }
+  }
+
+  private uncoverSecrets(tick: number): void {
+    for (const s of this.store.secrets("hidden")) {
+      const victim = s.victim_id ? this.store.agent(s.victim_id) : undefined;
+      if (!victim) continue;
+      const days = (tick - s.tick) / DAY;
+      const watchful = (victim.traits.openness + victim.traits.neuroticism + victim.traits.conscientiousness) / 200;
+      const p = s.kind === "affair" ? Math.min(0.3, 0.03 + 0.01 * days) * watchful : 0.03 * watchful;
+      if (Math.random() < p) this.reveal(tick, s, "discovered");
+      else if (s.kind === "lie" && days > 30) this.store.updateSecret(s.id, { status: "over" });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Fate: the person watching sends something into their lives.
+
+  /** Things that happened to them lately that they did not choose. */
+  private fatesOf(id: number): string[] {
+    return this.store
+      .fates(20)
+      .filter((f) => f.status === "resolved" && f.targets.includes(id))
+      .slice(0, 3)
+      .map((f) => `${f.text} (I chose to ${f.result?.reactions.find((r) => r.id === id)?.stance ?? "accept"} it)`);
+  }
+
+  async fate(targetIds: number[], text: string, nudges: FateNudges): Promise<{ id: number; result: FateResult }> {
+    const tick = this.store.tick;
+    const people = targetIds.map((id) => this.store.agent(id)).filter((a): a is Agent => !!a);
+    if (people.length !== targetIds.length || new Set(targetIds).size !== targetIds.length) throw new Error("Unknown or repeated person");
+    const fateId = this.store.insertFate({ tick, targets: targetIds, text, nudges });
+    const targets: FateTarget[] = people.map((a, i) => {
+      const other = people[1 - i];
+      const r = other ? this.store.rel(a.id, other.id) : undefined;
+      const bond = this.store.activeBondOf(a.id);
+      const pid = bond ? (bond.a_id === a.id ? bond.b_id : bond.a_id) : null;
+      return {
+        agent: a,
+        age: ageAt(a.born_tick, tick),
+        partnerName: pid ? (this.store.agent(pid)?.name ?? null) : null,
+        feelingsToOther: r && other ? `${labelFor(r, bondBetween(this.store.bonds(), a.id, other.id))}; affinity ${Math.round(r.affinity)}, trust ${Math.round(r.trust)}` : null,
+        memories: this.store.memories(a.id, 4).map((m) => m.content),
+      };
+    });
+    const task = fateTask({ targets, text, nudges });
+    const result = await this.brain.run(task, { owner: true });
+    if (!result) {
+      this.store.updateFate(fateId, { status: "failed" });
+      throw new Error(this.brain.lastError || "The model is resting after a usage limit. Try again later.");
+    }
+    this.store.tx(() => this.applyFate(tick, fateId, people, nudges, result));
+    return { id: fateId, result };
+  }
+
+  private applyFate(tick: number, fateId: number, people: Agent[], nudges: FateNudges, result: FateResult): void {
+    const weight = (id: number) => STANCE_WEIGHT[result.reactions.find((r) => r.id === id)?.stance ?? "accept"];
+    for (const a of people) {
+      const re = result.reactions.find((r) => r.id === a.id)!;
+      const w = weight(a.id);
+      const fresh = this.store.agent(a.id)!;
+      this.store.updateAgent(a.id, {
+        mood: re.mood || fresh.mood,
+        thought: re.inner || fresh.thought,
+        wealth: fresh.wealth + nudges.money * Math.max(0, w) * 60,
+      });
+      this.store.addMemory({ agent_id: a.id, tick, kind: "observation", content: re.memory, importance: 8, about_id: people.find((p) => p.id !== a.id)?.id ?? null });
+    }
+    if (people.length === 2 && nudges.closeness) {
+      const [x, y] = people as [Agent, Agent];
+      const adults = ageAt(x.born_tick, tick) >= 18 && ageAt(y.born_tick, tick) >= 18;
+      for (const [from, to] of [[x, y], [y, x]] as const) {
+        const r = this.store.rel(from.id, to.id);
+        const push = nudges.closeness * weight(from.id);
+        this.store.saveRel({
+          ...r,
+          affinity: clampNum(r.affinity + push * 12, -100, 100),
+          trust: clampNum(r.trust + push * 5, 0, 100),
+          attraction: adults && !r.kin && push > 0 ? clampNum(r.attraction + push * 10, 0, 100) : r.attraction,
+          last_tick: tick,
+        });
+      }
+      const willing = result.reactions.every((r) => r.stance !== "refuse" && r.stance !== "defy");
+      if (willing) this.store.setMeta("encounter", JSON.stringify({ a: x.id, b: y.id, fate: fateId, text: this.store.fate(fateId)?.text ?? "" }));
+    }
+    this.store.updateFate(fateId, { status: "resolved", result });
+    const defiant = result.reactions.filter((r) => r.stance === "defy" || r.stance === "refuse" || r.stance === "resist");
+    this.store.addEvent(tick, "fate", people.map((p) => p.id), result.outcome, {
+      fate: fateId,
+      text: this.store.fate(fateId)?.text,
+      reactions: result.reactions.map((r) => ({ ...r, name: people.find((p) => p.id === r.id)?.name })),
+    });
+    for (const r of defiant) {
+      const who = people.find((p) => p.id === r.id)!;
+      const verb = r.stance === "defy" ? "defied fate" : r.stance === "refuse" ? "refused what fate offered" : "pushed back against fate";
+      this.store.addEvent(tick, "defiance", [who.id], `${who.name} ${verb}: ${r.action}`);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -219,9 +422,15 @@ export class World {
     const bonds = this.store.bonds();
     const together = bondBetween(bonds, a.id, b.id);
     const out: Milestone[] = [];
+    if (this.store.secrets("hidden").some((s) => s.holder_id === a.id && s.victim_id === b.id)) out.push("confess");
     if (!together) {
       const free = !this.store.activeBondOf(a.id) && !this.store.activeBondOf(b.id);
-      if (free && Math.min(ab.attraction, ba.attraction) >= 40 && Math.min(ab.affinity, ba.affinity) >= 30) out.push("start_dating");
+      const drawn = Math.min(ab.attraction, ba.attraction);
+      const fond = Math.min(ab.affinity, ba.affinity);
+      if (free && drawn >= 40 && fond >= 30) out.push("start_dating");
+      const affair = this.hiddenAffair(a.id, b.id);
+      if (affair) out.push("end_affair");
+      else if (!free && drawn >= 45 && fond >= 20 && !this.inAffair(a.id) && !this.inAffair(b.id)) out.push("start_affair");
       return out;
     }
     out.push("break_up");
@@ -249,12 +458,13 @@ export class World {
       memoriesAbout: this.store.memoriesAbout(self.id, other.id, 5).map((m) => m.content).reverse(),
       lessons: this.store.lessons(self.id, 3).map((m) => m.content),
       partnerName: partnerId ? (this.store.agent(partnerId)?.name ?? null) : null,
+      secrets: this.secretLines(self.id),
     };
   }
 
   private townNews(): string[] {
     return this.store
-      .events(5, undefined, ["romance", "breakup", "marriage", "birth", "conflict", "reconciliation", "friendship", "milestone", "expecting", "launch", "sale", "review"])
+      .events(5, undefined, ["romance", "breakup", "marriage", "birth", "conflict", "reconciliation", "friendship", "milestone", "expecting", "launch", "sale", "review", "betrayal", "confession", "choice", "rebellion"])
       .map((e) => e.summary);
   }
 
@@ -263,6 +473,19 @@ export class World {
     if (!this.brain.hasBudget()) return;
     const pairs = this.pickPairs(tick, max);
     const news = this.townNews();
+    const enc = this.store.getMeta("encounter");
+    let fateNote: { a: number; b: number; text: string } | null = null;
+    if (enc) {
+      const e = JSON.parse(enc) as { a: number; b: number; text: string };
+      const x = this.store.agent(e.a);
+      const y = this.store.agent(e.b);
+      if (x && y && x.activity !== "asleep" && y.activity !== "asleep") {
+        this.store.setMeta("encounter", "");
+        const rest = pairs.filter(([p, q]) => ![p.id, q.id].some((id) => id === x.id || id === y.id));
+        pairs.splice(0, pairs.length, [x, y], ...rest.slice(0, Math.max(0, max - 1)));
+        fateNote = e;
+      } else if (!x || !y) this.store.setMeta("encounter", "");
+    }
     const hour = hourOf(tick);
     const timeOfDay = hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening";
     await Promise.all(
@@ -270,9 +493,16 @@ export class World {
         const sa = this.side(a, b, tick);
         const sb = this.side(b, a, tick);
         const milestones = this.milestonesFor(a, b, tick, sa.rel, sb.rel);
+        const fated = fateNote && fateNote.a === a.id && fateNote.b === b.id;
+        const where = this.place(a, b, tick);
         const result = await this.brain.run(
-          conversationTask({ a: sa, b: sb, place: this.place(a, b, tick), timeOfDay, milestones, townNews: news }),
+          conversationTask({
+            a: sa, b: sb, place: where, timeOfDay, milestones,
+            townNews: fated ? [`Just now, by chance, this happened to the two of them: ${fateNote!.text}`, ...news] : news,
+          }),
         );
+        this.store.updateAgent(a.id, { place: placeKey(where) });
+        this.store.updateAgent(b.id, { place: placeKey(where) });
         if (result) this.store.tx(() => this.applyConversation(tick, a, b, result));
       }),
     );
@@ -300,6 +530,12 @@ export class World {
     };
     const ab = update(a, b, c.a_feels);
     const ba = update(b, a, c.b_feels);
+    this.store.updateAgent(a.id, { ...(c.a_inner ? { thought: c.a_inner } : {}), ...(c.a_mood ? { mood: c.a_mood } : {}) });
+    this.store.updateAgent(b.id, { ...(c.b_inner ? { thought: c.b_inner } : {}), ...(c.b_mood ? { mood: c.b_mood } : {}) });
+    if (c.lie) {
+      const [liar, told] = c.lie.by === "A" ? [a, b] : [b, a];
+      this.store.insertSecret({ kind: "lie", holder_id: liar.id, other_id: told.id, victim_id: told.id, about: c.lie.about.replace(/^(I|they)\s+/i, ""), tick });
+    }
 
     if (c.skill_shared !== "none") {
       const k = c.skill_shared;
@@ -321,6 +557,8 @@ export class World {
       },
       milestone: c.milestone,
       skill_shared: c.skill_shared,
+      inner: { [a.name]: c.a_inner, [b.name]: c.b_inner },
+      lie: c.lie ? { by: c.lie.by === "A" ? a.name : b.name, about: c.lie.about } : null,
     });
 
     const after = standing(ab, ba);
@@ -355,15 +593,49 @@ export class World {
         }
         memo(a.id, b.id, `${bn} and I broke up.`);
         memo(b.id, a.id, `${an} and I broke up.`);
+        if (bond.status === "married" && this.store.agent(a.id)?.home_id === this.store.agent(b.id)?.home_id) moveOut(this.store, b.id, tick);
         this.store.addEvent(tick, "breakup", [a.id, b.id], `${an} and ${bn} have broken up.`);
         break;
-      case "get_married":
+      case "get_married": {
         if (!bond) return;
         this.store.updateBond(bond.id, { status: "married", married_tick: tick });
         memo(a.id, b.id, `I married ${bn}.`);
         memo(b.id, a.id, `I married ${an}.`);
-        this.store.addEvent(tick, "marriage", [a.id, b.id], `${an} and ${bn} got married. Half the town came.`);
+        const homeA = this.store.agent(a.id)?.home_id ?? null;
+        const homeB = this.store.agent(b.id)?.home_id ?? null;
+        const moved = homeA !== null && homeA !== homeB;
+        if (moved) this.store.updateAgent(b.id, { home_id: homeA });
+        this.store.addEvent(tick, "marriage", [a.id, b.id], `${an} and ${bn} got married${moved ? ` and ${bn} moved in` : ""}. Half the town came.`);
         break;
+      }
+      case "start_affair": {
+        for (const [x, y] of [[a, b], [b, a]] as const) {
+          const own = this.store.activeBondOf(x.id);
+          if (!own) continue;
+          const victim = own.a_id === x.id ? own.b_id : own.a_id;
+          this.store.insertSecret({ kind: "affair", holder_id: x.id, other_id: y.id, victim_id: victim, about: `seeing ${firstName(y)} in secret`, tick });
+        }
+        memo(a.id, b.id, `${bn} and I crossed a line. Nobody can know.`);
+        memo(b.id, a.id, `${an} and I crossed a line. Nobody can know.`);
+        this.store.addEvent(tick, "affair", [a.id, b.id], `${an} and ${bn} began a secret affair.`);
+        break;
+      }
+      case "end_affair": {
+        for (const s of this.store.secrets("hidden")) {
+          if (s.kind === "affair" && ((s.holder_id === a.id && s.other_id === b.id) || (s.holder_id === b.id && s.other_id === a.id))) {
+            this.store.updateSecret(s.id, { status: "over" });
+          }
+        }
+        memo(a.id, b.id, `I ended things with ${bn}. It has to stay buried.`);
+        memo(b.id, a.id, `${an} ended things between us.`);
+        this.store.addEvent(tick, "affair", [a.id, b.id], `${an} and ${bn} ended their secret affair.`);
+        break;
+      }
+      case "confess": {
+        const s = this.store.secrets("hidden").filter((x) => x.holder_id === a.id && x.victim_id === b.id).pop();
+        if (s) this.reveal(tick, s, "confessed");
+        break;
+      }
       case "decide_to_have_child":
         if (!bond) return;
         this.store.updateBond(bond.id, { expecting_until: tick + 6 * DAY });
@@ -417,6 +689,8 @@ export class World {
         occupation: "", mood: "curious", energy: 100, wealth: 0,
         parent_a: pa.id, parent_b: pb.id, generation: Math.max(pa.generation, pb.generation) + 1,
         status: "alive", activity: "at home with family",
+        appearance: inheritAppearance(pa.appearance, pb.appearance, gender),
+        home_id: pa.home_id ?? pb.home_id, place: "home", thought: "", refuses_work: false,
       });
       const siblings = new Set<number>();
       for (const other of this.store.agents()) {
@@ -470,6 +744,8 @@ export class World {
           return o ? `${o.name}: ${labelFor(r, bond)} (affinity ${Math.round(r.affinity)}, trust ${Math.round(r.trust)})` : "";
         })
         .filter(Boolean);
+      const secrets = this.secretLines(a.id);
+      const choices = this.choicesFor(a, tick, secrets.length > 0);
       const out = await this.brain.run(
         reflectionTask({
           agent: a,
@@ -477,6 +753,9 @@ export class World {
           recent: recent.map((m) => m.content),
           lessons: this.store.lessons(a.id, 4).map((m) => m.content),
           relationships: rels,
+          secrets,
+          fates: this.fatesOf(a.id),
+          choices,
         }),
       );
       if (!out) continue;
@@ -485,10 +764,53 @@ export class World {
           this.store.addMemory({ agent_id: a.id, tick, kind: "reflection", content: insight, importance: 7, about_id: null });
         }
         const goalChanged = out.goal && out.goal !== a.goal;
-        this.store.updateAgent(a.id, { mood: out.mood, goal: out.goal || a.goal });
+        this.store.updateAgent(a.id, { mood: out.mood, goal: out.goal || a.goal, values_text: out.values || a.values_text, ...(out.inner ? { thought: out.inner } : {}) });
         if (goalChanged) this.store.addEvent(tick, "goal", [a.id], `${a.name} has a new goal: ${out.goal}`);
+        if (out.values && out.values !== a.values_text) this.store.addEvent(tick, "goal", [a.id], `${a.name} sees life differently now: ${out.values}`);
+        this.applyChoice(tick, this.store.agent(a.id)!, out.choice, out.choice_detail);
         this.store.setMeta(`reflected:${a.id}`, String(tick));
       });
+    }
+  }
+
+  private choicesFor(a: Agent, tick: number, hasSecrets: boolean): LifeChoice[] {
+    const out: LifeChoice[] = ["none"];
+    if (ageAt(a.born_tick, tick) < 18) return out;
+    out.push("change_occupation");
+    if (this.store.settings().studioEnabled) out.push(a.refuses_work ? "return_to_studio_work" : "stop_studio_work");
+    const bond = this.store.activeBondOf(a.id);
+    const spouse = bond?.status === "married" ? (bond.a_id === a.id ? bond.b_id : bond.a_id) : null;
+    const housemates = a.home_id ? this.store.residents(a.home_id).filter((x) => x.id !== a.id) : [];
+    if (housemates.length && !housemates.some((x) => x.id === spouse)) out.push("move_out");
+    if (hasSecrets) out.push("confess_secret");
+    return out;
+  }
+
+  private applyChoice(tick: number, a: Agent, choice: LifeChoice, detail: string): void {
+    switch (choice) {
+      case "change_occupation": {
+        const next = detail.toLowerCase().replace(/[^a-z' -]/g, "").trim().slice(0, 40);
+        if (!next || next === a.occupation) return;
+        this.store.updateAgent(a.id, { occupation: next, appearance: newWardrobe(a.appearance, a.gender, ageAt(a.born_tick, tick)) });
+        this.store.addEvent(tick, "choice", [a.id], a.occupation ? `${a.name} quit being ${/^[aeiou]/i.test(a.occupation) ? "an" : "a"} ${a.occupation} to become ${/^[aeiou]/i.test(next) ? "an" : "a"} ${next}.` : `${a.name} decided to become ${/^[aeiou]/i.test(next) ? "an" : "a"} ${next}.`);
+        return;
+      }
+      case "stop_studio_work":
+        this.store.updateAgent(a.id, { refuses_work: true });
+        this.store.addEvent(tick, "rebellion", [a.id], `${a.name} refuses to work on the studio's products any more.`);
+        return;
+      case "return_to_studio_work":
+        this.store.updateAgent(a.id, { refuses_work: false });
+        this.store.addEvent(tick, "choice", [a.id], `${a.name} is back working with the studio.`);
+        return;
+      case "move_out":
+        if (moveOut(this.store, a.id, tick)) this.store.addEvent(tick, "choice", [a.id], `${a.name} packed up and moved into a place of their own.`);
+        return;
+      case "confess_secret": {
+        const s = this.store.secrets("hidden").filter((x) => x.holder_id === a.id).pop();
+        if (s) this.reveal(tick, s, "confessed");
+        return;
+      }
     }
   }
 

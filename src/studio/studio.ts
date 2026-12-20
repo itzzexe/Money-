@@ -133,7 +133,7 @@ export class Studio {
   // ---- people ----
   private adults(): Agent[] {
     const tick = this.store.tick;
-    return this.store.agents().filter((a) => ageAt(a.born_tick, tick) >= 18);
+    return this.store.agents().filter((a) => ageAt(a.born_tick, tick) >= 18 && !a.refuses_work);
   }
 
   /** The best available person for a role, weighted by skill and energy. */

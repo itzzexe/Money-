@@ -129,14 +129,15 @@ export class Brain {
     return this.callsLastHour() < s.maxCallsPerHour;
   }
 
-  async run<T>(task: Task<T>): Promise<T | null> {
+  /** `owner` calls come from the person watching (a fate), so they skip the hourly budget but not a usage-limit pause. */
+  async run<T>(task: Task<T>, opts: { owner?: boolean } = {}): Promise<T | null> {
     const s = this.settings;
     if (s.engine === "mock") {
       const out = task.validate(task.mock());
       this.store.logCall("mock", "mock", task.purpose, true, 0);
       return out;
     }
-    if (!this.hasBudget()) return null;
+    if (opts.owner ? Date.now() < this.pausedUntil : !this.hasBudget()) return null;
     const model =
       s.engine === "claude-cli"
         ? task.tier === "chat" ? s.cliChatModel : s.cliDeepModel
