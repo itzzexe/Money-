@@ -151,6 +151,18 @@ About every eight town days, while there is room (24 lots, and up to 60 resident
 
 ## Running it on a server
 
+On a fresh Ubuntu or Debian server, one command installs Node.js 22, Claude Code and Agentville as a service that starts on boot and restarts if it crashes:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/itzzexe/Money-/claude/dreamy-davinci-80odu5/deploy/install.sh | sudo bash
+# or, with a domain pointed at the server, for HTTPS:
+curl -fsSL https://raw.githubusercontent.com/itzzexe/Money-/claude/dreamy-davinci-80odu5/deploy/install.sh | sudo DOMAIN=town.example.com bash
+```
+
+It prints the address and a generated password. Settings (Stripe key, marketing accounts) go in `/etc/agentville.env`, then `systemctl restart agentville`. To use your Claude subscription, log in once with `sudo -u agentville -i claude`. Run the same command again to update; the town and settings are kept. The town lives in `/var/lib/agentville`.
+
+To run it by hand instead:
+
 ```bash
 HOST=0.0.0.0 PORT=3000 AGENTVILLE_PASSWORD=choose-one npm start
 ```
